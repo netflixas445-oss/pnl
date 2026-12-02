@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="P/L Journal">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>บันทึกกำไรขาดทุน</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+  <!-- หน้าเข้าสู่ระบบ (เฉพาะโหมด Firebase) -->
+  <div id="login" class="login hidden">
+    <div class="login-box">
+      <div class="logo">📊</div>
+      <h1>บันทึกกำไรขาดทุน</h1>
+      <p>เข้าสู่ระบบด้วย Google เพื่อซิงก์ข้อมูลระหว่างมือถือและคอมพิวเตอร์</p>
+      <button class="btn primary big" data-act="login">เข้าสู่ระบบด้วย Google</button>
+    </div>
+  </div>
+
+  <div id="loading" class="loading">กำลังโหลด...</div>
+
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="brand">📊 <span>P/L Journal</span></div>
+      <select id="accountSel" class="acc-sel hidden"></select>
+      <div class="seg cur-toggle">
+        <button data-act="cur" data-v="THB">฿ THB</button>
+        <button data-act="cur" data-v="USD">$ USD</button>
+      </div>
+    </header>
+
+    <div id="modeBanner" class="banner hidden"></div>
+
+    <main id="view"></main>
+
+    <button id="fab" class="fab" data-act="add" aria-label="เพิ่มรายการ">+</button>
+
+    <nav class="tabbar">
+      <button data-tab="dashboard"><span>🏠</span>แดชบอร์ด</button>
+      <button data-tab="pnl"><span>📈</span>กำไร/ขาดทุน</button>
+      <button data-tab="cash"><span>💰</span>ฝาก/ถอน</button>
+      <button data-tab="settings"><span>⚙️</span>ตั้งค่า</button>
+    </nav>
+  </div>
+
+  <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
+  <div id="dialog" class="modal dialog hidden"><div class="sheet small" id="dialogBox"></div></div>
+  <div id="viewer" class="viewer hidden"><img alt=""></div>
+  <div id="toast" class="toast"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore-compat.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

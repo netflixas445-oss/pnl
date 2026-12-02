@@ -199,10 +199,12 @@
     const s = S.settings;
     if (posNum(m.rate)) s.rate = +m.rate;
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
-    if (m.lossLimit && optNum(m.lossLimit.value) >= 0 && ['THB', 'USD', 'PCT'].includes(m.lossLimit.unit)) s.lossLimit = { value: +m.lossLimit.value, unit: m.lossLimit.unit };
-    if (m.target && optNum(m.target.value) >= 0) s.target = { value: +m.target.value, cur: cur2(m.target.cur) };
-    if (optNum(m.lastBackup) >= 0) s.lastBackup = +m.lastBackup;
-    if (optNum(m.backupSnooze) >= 0) s.backupSnooze = +m.backupSnooze;
+    // หมายเหตุ: ห้ามใช้ optNum(x) >= 0 ตรงๆ เพราะ null >= 0 เป็น true ใน JS
+    const nonNeg = v => { const n = optNum(v); return n !== null && n >= 0 ? n : null; };
+    if (m.lossLimit && nonNeg(m.lossLimit.value) !== null && ['THB', 'USD', 'PCT'].includes(m.lossLimit.unit)) s.lossLimit = { value: nonNeg(m.lossLimit.value), unit: m.lossLimit.unit };
+    if (m.target && nonNeg(m.target.value) !== null) s.target = { value: nonNeg(m.target.value), cur: cur2(m.target.cur) };
+    if (nonNeg(m.lastBackup) !== null) s.lastBackup = nonNeg(m.lastBackup);
+    if (nonNeg(m.backupSnooze) !== null) s.backupSnooze = nonNeg(m.backupSnooze);
     // ย้ายค่าที่เคยเก็บรวม (v1) มาเป็นค่าประจำเครื่อง
     if (!hadPrefs && !applyMeta.migrated) {
       applyMeta.migrated = true;
@@ -399,17 +401,18 @@
     const L = S.settings.lossLimit;
     if (!(L.value > 0)) return null;
     const t = today();
-    let limit, loss, cur;
+    let limit, todayPnl, cur;
     if (L.unit === 'PCT') {
       cur = P.cur;
+      todayPnl = c.today;
       limit = ((c.balance - c.today) * L.value) / 100;
-      loss = -Math.min(0, c.today);
     } else {
       cur = L.unit; limit = L.value;
-      loss = -Math.min(0, sum(S.pnl.filter(p => inAcc(p) && p.date === t).map(p => val(p, cur))));
+      todayPnl = sum(S.pnl.filter(p => inAcc(p) && p.date === t).map(p => val(p, cur)));
     }
     if (!(limit > 0)) return null;
-    return { limit, loss, cur, ratio: loss / limit, unit: L.unit, value: L.value };
+    const loss = -Math.min(0, todayPnl);
+    return { limit, loss, todayPnl, cur, ratio: loss / limit, unit: L.unit, value: L.value };
   }
   function targetStatus() {
     const T = S.settings.target;
@@ -431,6 +434,8 @@
   // =====================================================================
   function render() {
     if (!S.accounts.length) return;
+    // บัญชีที่เลือกไว้ถูกลบ/ไม่มีอยู่ (เช่น ค่าซิงก์มาทีหลังรายชื่อบัญชี) → กลับไปดูทุกบัญชี
+    if (P.account !== 'all' && !S.accounts.some(a => a.id === P.account)) { P.account = 'all'; savePrefs(); }
     charts.forEach(c => c.destroy()); charts = [];
     renderHeader();
     $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -456,6 +461,10 @@
     `<div class="tile"><div class="label">${label}</div><div class="num ${signed ? cls(v) : ''}">${fmtMoney(v, undefined, signed)}</div></div>`;
   const bar = (ratio, kind) => `<div class="pbar"><div class="pfill ${kind}" style="width:${Math.max(0, Math.min(100, ratio * 100)).toFixed(1)}%"></div></div>`;
   const statRow = (label, v) => `<div class="stat"><span>${label}</span><b>${v}</b></div>`;
+  // Drawdown: ติดลบ = แดง, ไม่มี DD (อยู่ที่จุดสูงสุด) = เขียว
+  const ddHtml = (amt, p, cur) => round2(amt) > 0
+    ? `<span class="neg">-${fmtPct(p)} <small>${fmtMoney(-amt, cur)}</small></span>`
+    : '<span class="pos">0.0% <small>ที่จุดสูงสุด</small></span>';
 
   function renderDashboard() {
     const c = compute(), cur = P.cur;
@@ -502,13 +511,13 @@
 
       <section class="card">
         <h3>ความเสี่ยง & เป้าหมาย</h3>
-        ${risk ? `<div class="meter"><div class="meter-h"><span>ขาดทุนวันนี้ / ลิมิต</span><b>${fmtMoney(-risk.loss, risk.cur)} / ${fmtMoney(risk.limit, risk.cur)}</b></div>
+        ${risk ? `<div class="meter"><div class="meter-h"><span>ผลวันนี้ / ลิมิตขาดทุน</span><b><span class="${cls(risk.todayPnl)}">${fmtMoney(risk.todayPnl, risk.cur, true)}</span> / ${fmtMoney(risk.limit, risk.cur)}</b></div>
           ${bar(risk.ratio, risk.ratio >= 1 ? 'danger' : risk.ratio >= 0.8 ? 'warn' : 'ok')}</div>` : ''}
-        ${tgt ? `<div class="meter"><div class="meter-h"><span>เป้ากำไรเดือนนี้</span><b class="${cls(tgt.got)}">${fmtMoney(tgt.got, tgt.cur, true)} / ${fmtMoney(tgt.target, tgt.cur)} (${fmtPct(Math.max(0, tgt.ratio * 100))})</b></div>
+        ${tgt ? `<div class="meter"><div class="meter-h"><span>เป้ากำไรเดือนนี้</span><b><span class="${cls(tgt.got)}">${fmtMoney(tgt.got, tgt.cur, true)}</span> / ${fmtMoney(tgt.target, tgt.cur)} <span class="${cls(tgt.got)}">(${tgt.ratio >= 0 ? '' : '-'}${fmtPct(Math.abs(tgt.ratio * 100))})</span></b></div>
           ${bar(tgt.ratio, tgt.ratio >= 1 ? 'ok' : 'accent')}</div>` : ''}
         <div class="stats">
-          ${statRow('Drawdown ตอนนี้', `<span class="${c.dd.now > 0 ? 'neg' : ''}">${c.dd.now > 0 ? '-' : ''}${fmtPct(c.dd.nowP)}</span> <small class="muted">${fmtMoney(-c.dd.now, cur)}</small>`)}
-          ${statRow('Max Drawdown', `<span class="${c.dd.max > 0 ? 'neg' : ''}">${c.dd.max > 0 ? '-' : ''}${fmtPct(c.dd.maxP)}</span> <small class="muted">${fmtMoney(-c.dd.max, cur)}</small>`)}
+          ${statRow('Drawdown ตอนนี้', ddHtml(c.dd.now, c.dd.nowP, cur))}
+          ${statRow('Max Drawdown', ddHtml(c.dd.max, c.dd.maxP, cur))}
         </div>
         ${!risk && !tgt ? '<p class="muted small hint-line">ตั้ง "ขาดทุนสูงสุดต่อวัน" และ "เป้ากำไรรายเดือน" ได้ที่ <a href="#" data-tab="settings">ตั้งค่า</a></p>' : ''}
       </section>
@@ -938,7 +947,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.0</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.1</p>`;
   }
 
   // =====================================================================
@@ -1477,11 +1486,29 @@
         settings: S.settings, accounts: S.accounts, pnl: S.pnl, cash: S.cash, trades: S.trades,
         images: withImg ? (await store.list('images')).map(cleanImg).filter(Boolean) : [],
       };
-      downloadBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), `pnl-backup-${today()}.json`);
+      const saved = await saveFile(new Blob([JSON.stringify(data)], { type: 'application/json' }), `pnl-backup-${today()}.json`, 'ไฟล์สำรองข้อมูล P/L');
+      if (!saved) throw new Error('ยกเลิกแล้ว');
       S.settings.lastBackup = Date.now(); S.settings.backupSnooze = 0;
       saveSettings();
     });
     if (ok) { toast('ส่งออกไฟล์สำรองแล้ว ✓'); render(); }
+  }
+
+  // บันทึกไฟล์: มือถือใช้เมนูแชร์ (บันทึกลงไฟล์/ส่งไลน์ได้ และใช้ได้ในแอปหน้าจอโฮม iPhone) คอมใช้ดาวน์โหลด
+  // คืนค่า false ถ้าผู้ใช้กดยกเลิก
+  async function saveFile(blob, name, title) {
+    const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+    if (touch && navigator.canShare) {
+      const file = new File([blob], name, { type: blob.type });
+      let can = false;
+      try { can = navigator.canShare({ files: [file] }); } catch { /* ignore */ }
+      if (can) {
+        try { await navigator.share({ files: [file], title }); return true; }
+        catch (err) { if (err && err.name === 'AbortError') return false; /* อื่นๆ → ดาวน์โหลดแทน */ }
+      }
+    }
+    downloadBlob(blob, name);
+    return true;
   }
 
   async function doImport(file) {

@@ -27,8 +27,9 @@ h3 small { font-weight: 400; color: var(--muted); }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
 .center { text-align: center; }
-.pos { color: var(--pos); }
-.neg { color: var(--neg); }
+/* สีบวก/ลบ ต้องชนะทุกกฎ (เช่น สีของหัวข้อ/ป้ายกำกับ) */
+.pos { color: var(--pos) !important; }
+.neg { color: var(--neg) !important; }
 .grow { flex: 1; }
 
 /* top bar */
@@ -74,7 +75,7 @@ main { max-width: 760px; margin: 0 auto; padding: 12px 14px; }
 
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .stat { background: var(--card2); border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; }
-.stat span { color: var(--muted); font-size: 12px; }
+.stat > span { color: var(--muted); font-size: 12px; }
 .stat b { font-size: 15px; }
 
 .wallets { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

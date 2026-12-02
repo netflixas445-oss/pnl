@@ -3,6 +3,7 @@
 (() => {
   'use strict';
   const COLS = ['accounts', 'pnl', 'cash', 'trades', 'images', 'meta'];
+  const toastSoft = msg => { const t = document.getElementById('toast'); if (t) { t.textContent = msg; t.classList.add('show'); } };
   const DB_VERSION = 2; // v2: เพิ่ม trades
 
   class LocalStore {
@@ -16,7 +17,11 @@
             if (!r.result.objectStoreNames.contains(c)) r.result.createObjectStore(c, { keyPath: 'id' });
           }
         };
-        r.onsuccess = () => res(r.result);
+        r.onsuccess = () => {
+          // ถ้ามีแท็บอื่นเปิดเวอร์ชันใหม่กว่า ให้ปล่อยฐานข้อมูลเพื่อให้อัปเกรดได้
+          r.result.onversionchange = () => { r.result.close(); toastSoft('มีเวอร์ชันใหม่ กรุณารีเฟรชหน้านี้'); };
+          res(r.result);
+        };
         r.onerror = () => rej(r.error);
         r.onblocked = () => rej(new Error('ฐานข้อมูลถูกใช้งานอยู่ในแท็บอื่น ปิดแท็บอื่นแล้วลองใหม่'));
       });

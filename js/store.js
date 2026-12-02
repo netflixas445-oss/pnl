@@ -2,14 +2,15 @@
 // ทั้งสองแบบมีเมธอดเหมือนกัน: list / get / put / remove  (CloudStore มี watch สำหรับซิงก์แบบเรียลไทม์)
 (() => {
   'use strict';
-  const COLS = ['accounts', 'pnl', 'cash', 'images', 'meta'];
+  const COLS = ['accounts', 'pnl', 'cash', 'trades', 'images', 'meta'];
+  const DB_VERSION = 2; // v2: เพิ่ม trades
 
   class LocalStore {
     constructor() { this.mode = 'local'; }
     async init() {
       if (!window.indexedDB) throw new Error('เบราว์เซอร์นี้ไม่รองรับการเก็บข้อมูล (IndexedDB)');
       this.db = await new Promise((res, rej) => {
-        const r = indexedDB.open('ma3-pnl', 1);
+        const r = indexedDB.open('ma3-pnl', DB_VERSION);
         r.onupgradeneeded = () => {
           for (const c of COLS) {
             if (!r.result.objectStoreNames.contains(c)) r.result.createObjectStore(c, { keyPath: 'id' });
@@ -87,6 +88,9 @@
     // ฟังการเปลี่ยนแปลงแบบเรียลไทม์ (ข้อมูลจากอีกเครื่องจะเด้งมาเอง) คืนค่าเป็นฟังก์ชันยกเลิก
     watch(col, onData, onError) {
       return this._col(col).onSnapshot(s => onData(s.docs.map(d => d.data())), onError);
+    }
+    watchDoc(col, id, onData, onError) {
+      return this._col(col).doc(id).onSnapshot(d => onData(d.exists ? d.data() : null), onError);
     }
   }
 

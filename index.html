@@ -48,7 +48,8 @@
 
     <nav class="tabbar">
       <button data-tab="dashboard"><span>🏠</span>แดชบอร์ด</button>
-      <button data-tab="pnl"><span>📈</span>กำไร/ขาดทุน</button>
+      <button data-tab="pnl"><span>📈</span>รายวัน</button>
+      <button data-tab="trades"><span>🎯</span>ออเดอร์</button>
       <button data-tab="cash"><span>💰</span>ฝาก/ถอน</button>
       <button data-tab="settings"><span>⚙️</span>ตั้งค่า</button>
     </nav>
@@ -57,6 +58,7 @@
   <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
   <div id="dialog" class="modal dialog hidden"><div class="sheet small" id="dialogBox"></div></div>
   <div id="viewer" class="viewer hidden"><img alt=""></div>
+  <div id="lock" class="lock hidden"></div>
   <div id="toast" class="toast"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>

@@ -1254,7 +1254,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.12</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.13</p>`;
   }
 
   // =====================================================================
@@ -1446,6 +1446,8 @@
   // =====================================================================
   let ckItems = [];    // รายการในฟอร์มที่เปิดอยู่ [{ t, ok, auto, rr, touched }]
   let ckLimitOk = null; // ผลเช็ค "ยังไม่ถึงลิมิตขาดทุนวันนี้" (คิดครั้งเดียวตอนเปิดฟอร์ม; null = ยังไม่ได้ตั้งลิมิต)
+  // ออเดอร์เดิมที่สร้างก่อนมี Checklist: ถ้าผู้ใช้ไม่ได้แตะ Checklist เลย → ไม่ถาม ไม่บันทึก (กันข้อมูลย้อนหลังเพี้ยน)
+  let ckLegacy = false, ckDirty = false;
   const ckOkCount = t => t.checks.filter(c => c.ok).length;
   const ckBadge = t => {
     const n = ckOkCount(t), all = t.checks.length;
@@ -1454,6 +1456,8 @@
   function ckBoxHtml(e) {
     const rules = S.settings.checklist;
     // ออเดอร์เดิมที่มี Checklist แล้ว → ใช้ของเดิม (ภาพถ่าย ณ วันที่บันทึก) / ใหม่ → ใช้รายการปัจจุบัน
+    ckLegacy = !!(e.id && !(e.checks && e.checks.length));
+    ckDirty = false;
     ckItems = e.checks && e.checks.length
       ? e.checks.map(c => { const r = rules.find(x => x.text === c.t); return { t: c.t, ok: c.ok, auto: r ? r.auto : '', rr: r ? r.rr : 2, touched: true }; })
       : rules.map(r => ({ t: r.text, ok: false, auto: r.auto, rr: r.rr, touched: false }));
@@ -1752,7 +1756,8 @@
     const link = readLink(fd); if (link === null) return;
     if (formImgs.some(i => i.loading)) return toast('รอโหลดรูปเดิมสักครู่');
     const kind = fd.get('kind') === 'real' ? 'real' : 'test';
-    const checks = kind === 'test' ? ckItems.map(i => ({ t: i.t, ok: !!i.ok })) : [];
+    const useCk = kind === 'test' && !(ckLegacy && !ckDirty);
+    const checks = useCk ? ckItems.map(i => ({ t: i.t, ok: !!i.ok })) : (kind === 'test' && old ? old.checks : []);
     const miss = checks.filter(c => !c.ok);
     if (miss.length && !(await confirmBox(`Checklist ยังไม่ครบ ${miss.length} ข้อ: ${miss.map(c => c.t).join(', ')} — บันทึกต่อไหม?`, 'บันทึกต่อ'))) return;
     const imgs = formImgs.slice(), removed = removedImgs.slice();
@@ -3041,7 +3046,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     // ติ๊ก Checklist เอง → ข้อนั้นไม่ถูกติ๊กอัตโนมัติทับอีก
     if (e.target.dataset && e.target.dataset.ck !== undefined) {
       const it = ckItems[+e.target.dataset.ck];
-      if (it) { it.ok = e.target.checked; it.touched = true; }
+      if (it) { it.ok = e.target.checked; it.touched = true; ckDirty = true; }
       updateRR(); return;
     }
     const id = e.target.id;

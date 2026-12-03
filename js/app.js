@@ -1243,7 +1243,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.10</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.11</p>`;
   }
 
   // =====================================================================
@@ -2285,8 +2285,11 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
       <div class="muted small" id="aiMeta"></div>
       <div class="actions" id="aiActions"><span class="grow"></span><button class="btn" data-act="close">ปิด</button></div>`);
     aiRunning = true;
-    let A = null, text = '', lastDraw = 0;
+    let A = null, text = '', lastDraw = 0, saved = false;
     const full = () => (prior ? `${prior}\n${text}` : text);
+    // กันจอมือถือดับระหว่าง AI เขียน (ถ้าเบราว์เซอร์รองรับ) — จอดับแล้วการเชื่อมต่อมักหลุด
+    let wake = null;
+    try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch { /* ไม่รองรับ/ถูกปฏิเสธ ก็ทำงานต่อได้ */ }
     const draw = (force = false) => {
       const el = $('#aiOut'); if (!el) return;
       const now = Date.now();
@@ -2327,6 +2330,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
         cost: round2((base.cost + cost) * 1000) / 1000,
       };
       await store.put('reports', rep);
+      saved = true;
       if (S.reportsLoaded) upsert(S.reports, rep);
       aiCont = cut ? { rep, content: cont ? cont.content : content, effort, title } : null;
       const el = $('#aiOut'); if (el) el.innerHTML = mdToHtml(rep.text);
@@ -2339,10 +2343,28 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     } catch (err) {
       console.error(err);
       const msg = aiErrMsg(err, A);
+      // หลุดกลางทาง (เช่น จอดับ/เน็ตหลุด) แต่ได้ข้อความมาบ้างแล้ว → เก็บส่วนที่ได้ไว้ และให้กด "เขียนต่อ" ได้
+      let partial = null;
+      if (!saved && text.trim().length > 80) {
+        try {
+          const base = cont ? cont.rep : { id: uid(), kind, title, ...meta, inTok: 0, outTok: 0, cost: 0, createdAt: Date.now(), model: cfg.model };
+          partial = { ...base, text: `${full()}\n\n${CONT_NOTE}` };
+          await store.put('reports', partial);
+          if (S.reportsLoaded) upsert(S.reports, partial);
+          aiCont = { rep: partial, content: cont ? cont.content : content, effort, title };
+        } catch (e2) { console.warn('save partial', e2); partial = null; }
+      }
       const el = $('#aiOut');
-      if (el) el.innerHTML = `${full() ? mdToHtml(full()) : ''}<div class="alert danger">⚠️ ${esc(msg)}</div>`;
-      else toast('AI: ' + msg, 5000);
-    } finally { aiRunning = false; }
+      if (el) {
+        el.innerHTML = `${full() ? mdToHtml(full()) : ''}<div class="alert danger">⚠️ ${esc(msg)}${partial ? '<br>เก็บส่วนที่เขียนมาแล้วไว้ให้ กด "▶️ เขียนต่อ" เพื่อให้จบ' : ''}</div>`;
+        const acts = $('#aiActions');
+        if (acts && partial) acts.insertAdjacentHTML('afterbegin', '<button class="btn primary" data-act="ai-cont">▶️ เขียนต่อ</button>');
+      } else toast('AI: ' + msg + (partial ? ' (เก็บส่วนที่ได้ไว้ที่แท็บ AI แล้ว)' : ''), 5000);
+      if (partial && tab === 'ai') drawAiList();
+    } finally {
+      aiRunning = false;
+      if (wake) wake.release().catch(() => {});
+    }
   }
   function aiContinue() {
     if (!aiCont) return toast('ไม่มีรายงานที่ต้องเขียนต่อ');
@@ -2424,6 +2446,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
         <div id="aiList"><div class="muted small">กำลังโหลด...</div></div>
       </section>`;
     loadThumbs($('#view'));
+    S.reportsLoaded = false; // โหลดใหม่ทุกครั้งที่เปิดแท็บ AI → เห็นรายงานที่ทำจากอีกเครื่องด้วย
     ensureReports().then(drawAiList, err => { const el = $('#aiList'); if (el) el.innerHTML = `<div class="alert danger small">โหลดรายงานไม่สำเร็จ: ${esc(errMsg(err))}</div>`; });
   }
   // ออเดอร์ล่าสุดที่มีรูป 6 รายการ — แตะเพื่อให้ AI ดูรูปได้ทันที

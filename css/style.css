@@ -344,6 +344,20 @@ input[type=date], input[type=time] { color-scheme: dark; }
 .ai-btns.two { grid-template-columns: 1fr 1fr; }
 .ai-btns.two .btn { font-size: 14px; padding: 12px 6px; }
 .ai-test { margin: 12px 0 4px; }
+/* ✅ Checklist */
+.ck-box { border: 1px solid #2f4a3a; background: rgba(34, 197, 94, .06); border-radius: 12px; padding: 10px 12px; margin: -4px 0 12px; }
+.ck-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 14px; }
+.ck-head span { font-weight: 600; font-size: 13px; }
+.ck-list { display: flex; flex-direction: column; gap: 2px; }
+.ck-item { display: flex !important; align-items: flex-start; gap: 10px; padding: 8px 2px; margin: 0 !important; color: var(--text) !important; font-size: 14px !important; cursor: pointer; border-bottom: 1px dashed rgba(36, 50, 74, .7); }
+.ck-item:last-child { border-bottom: 0; }
+.ck-item input { width: 20px !important; height: 20px; margin: 1px 0 0 !important; flex-shrink: 0; accent-color: var(--pos); display: inline-block !important; padding: 0 !important; }
+.ck-badge { font-size: 11px; padding: 1px 7px; border-radius: 6px; font-weight: 600; }
+.ck-badge.full { background: rgba(34, 197, 94, .15); color: var(--pos); }
+.ck-badge.part { background: rgba(245, 158, 11, .15); color: #fbbf24; }
+.ck-rules { margin-bottom: 8px; }
+.ck-rule { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.ck-rule .btn:disabled { opacity: .3; }
 .kind-test { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: rgba(251, 191, 36, .15); color: #fcd34d; }
 .ai-img-btn { width: 100%; margin-top: 10px; }
 .full-sel { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 16px; margin-bottom: 6px; }

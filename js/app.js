@@ -100,6 +100,8 @@
       entry: optNum(r.entry), sl: optNum(r.sl), tp: optNum(r.tp), exit: optNum(r.exit), lot: optNum(r.lot),
       result: RESULT_LABEL[r.result] ? r.result : null,
       kind: r.kind === 'real' || r.kind === 'test' ? r.kind : (isId(r.mt5Id) ? 'real' : 'test'), // ✅ จริง / 🧪 ทดสอบ
+      // Checklist ก่อนเข้า (เฉพาะออเดอร์ทดสอบ) เก็บข้อความของข้อ ณ วันที่บันทึก → แก้รายการในตั้งค่าทีหลังประวัติไม่เพี้ยน
+      checks: Array.isArray(r.checks) ? r.checks.filter(c => c && typeof c.t === 'string' && c.t.trim()).slice(0, 30).map(c => ({ t: c.t.trim().slice(0, 80), ok: c.ok === true })) : [],
       pnl: optNum(r.pnl), currency: cur2(r.currency), rate: posNum(r.rate),
       commission: optNum(r.commission), swap: optNum(r.swap),
       note: String(r.note || ''), link: safeUrl(r.link), imageIds: ids(r.imageIds),
@@ -141,6 +143,7 @@
       lossLimit: { value: 0, unit: 'USD' }, target: { value: 0, cur: 'USD' },
       lastBackup: 0, backupSnooze: 0,
       contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
+      checklist: [], // ✅ Checklist ก่อนเข้าออเดอร์ [{ id, text, auto: ''|'rr'|'limit', rr }]
     },
   };
   // ค่าที่แยกตามเครื่อง (สกุลเงินที่แสดง, บัญชีที่เลือก, ค่าล่าสุดในฟอร์ม)
@@ -292,6 +295,10 @@
     }
     if (nonNeg(m.lastBackup) !== null) s.lastBackup = nonNeg(m.lastBackup);
     if (nonNeg(m.backupSnooze) !== null) s.backupSnooze = nonNeg(m.backupSnooze);
+    if (Array.isArray(m.checklist)) {
+      s.checklist = m.checklist.filter(c => c && isId(c.id) && typeof c.text === 'string' && c.text.trim()).slice(0, 30)
+        .map(c => ({ id: c.id, text: c.text.trim().slice(0, 80), auto: ['rr', 'limit'].includes(c.auto) ? c.auto : '', rr: posNum(c.rr) || 2 }));
+    }
     if (m.contracts && typeof m.contracts === 'object') {
       const c = {};
       for (const [k, v] of Object.entries(m.contracts).slice(0, 100)) {
@@ -880,6 +887,7 @@
         <div class="trade-top">
           <b>${esc(t.symbol)}</b><span class="side ${t.side}">${t.side.toUpperCase()}</span>
           ${t.kind === 'test' ? '<span class="kind-test">🧪 ทดสอบ</span>' : ''}
+          ${t.checks.length ? ckBadge(t) : ''}
           ${t.result ? `<span class="res ${t.result}">${RESULT_LABEL[t.result]}</span>` : ''}
           <span class="grow"></span>
           ${t.pnl != null ? `<b class="${cls(tradeNet(t))}">${fmtMoney(tradeNet(t), t.currency, true)}</b>` : ''}
@@ -1025,6 +1033,7 @@
         </div>
         ${list.length ? `<details class="analysis" ${list.length >= 3 && tradeView === 'list' ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
           ${statTable('Setup', groupStats(list, t => (t.setups.length ? t.setups : ['(ไม่ระบุ)'])))}
+          ${ckTables(list)}
           ${timed.length ? `${statTable('Session', groupStats(timed, t => [SESS_LABEL[sessionOf(t.time)]]))}
             <div class="lbl">กำไรตามชั่วโมง (เวลาไทย)</div>
             <div class="chart-box short"><canvas id="hrChart"></canvas></div>` : '<p class="muted small">ใส่เวลาในออเดอร์เพื่อดูผลตาม Session และรายชั่วโมง</p>'}
@@ -1215,6 +1224,8 @@
         <div class="inline"><input id="newSetup" type="text" maxlength="40" placeholder="เพิ่ม Setup ใหม่"><button class="btn" data-act="add-setup">เพิ่ม</button></div>
       </section>
 
+      ${ckSettingsHtml()}
+
       <section class="card">
         <h3>บัญชีเทรด</h3>
         ${S.accounts.map(a => `<div class="acc-row"><span>🏦 ${esc(a.name)}${a.broker ? ` <small class="muted">· ${esc(a.broker)}</small>` : ''}</span>
@@ -1243,7 +1254,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.11</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.12</p>`;
   }
 
   // =====================================================================
@@ -1387,6 +1398,7 @@
         <div class="chips quick">${syms.slice(0, 6).map(s => `<button type="button" class="chip" data-act="pick-sym" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div>
         ${accField(e.accountId)}
         ${seg('kind', [['real', '✅ เทรดจริง'], ['test', '🧪 ทดสอบ (ไม่ได้เทรดจริง)']], e.kind || 'test')}
+        ${ckBoxHtml(e)}
         ${seg('side', [['buy', '▲ BUY', 'g'], ['sell', '▼ SELL', 'r']], e.side)}
         <div class="lbl">Setup <small class="muted">(เลือกได้หลายอัน · แก้รายการได้ในตั้งค่า)</small></div>
         ${setupList.length ? chipSelect('setupChips', setupList.map(s => [s, s]), e.setups) : '<p class="muted small">ยังไม่มี Setup — เพิ่มได้ในหน้าตั้งค่า</p>'}
@@ -1429,6 +1441,78 @@
     updateRR();
   }
 
+  // =====================================================================
+  //  ✅ Checklist ก่อนเข้าออเดอร์ (เฉพาะออเดอร์ทดสอบ)
+  // =====================================================================
+  let ckItems = [];    // รายการในฟอร์มที่เปิดอยู่ [{ t, ok, auto, rr, touched }]
+  let ckLimitOk = null; // ผลเช็ค "ยังไม่ถึงลิมิตขาดทุนวันนี้" (คิดครั้งเดียวตอนเปิดฟอร์ม; null = ยังไม่ได้ตั้งลิมิต)
+  const ckOkCount = t => t.checks.filter(c => c.ok).length;
+  const ckBadge = t => {
+    const n = ckOkCount(t), all = t.checks.length;
+    return `<span class="ck-badge ${n === all ? 'full' : 'part'}">✓ ${n}/${all}</span>`;
+  };
+  function ckBoxHtml(e) {
+    const rules = S.settings.checklist;
+    // ออเดอร์เดิมที่มี Checklist แล้ว → ใช้ของเดิม (ภาพถ่าย ณ วันที่บันทึก) / ใหม่ → ใช้รายการปัจจุบัน
+    ckItems = e.checks && e.checks.length
+      ? e.checks.map(c => { const r = rules.find(x => x.text === c.t); return { t: c.t, ok: c.ok, auto: r ? r.auto : '', rr: r ? r.rr : 2, touched: true }; })
+      : rules.map(r => ({ t: r.text, ok: false, auto: r.auto, rr: r.rr, touched: false }));
+    const risk = riskStatus(compute());
+    ckLimitOk = risk ? risk.ratio < 1 : null;
+    const autoTag = it => (it.auto === 'rr' ? `อัตโนมัติ RR ≥ ${it.rr}` : it.auto === 'limit' ? 'อัตโนมัติ ลิมิตวันนี้' : '');
+    return `<div class="ck-box ${(e.kind || 'test') === 'test' ? '' : 'hidden'}" id="ckBox">
+      <div class="ck-head"><b>✅ Checklist ก่อนเข้าออเดอร์</b><span id="ckScore"></span></div>
+      ${ckItems.length ? `<div class="ck-list">${ckItems.map((it, i) => `
+        <label class="ck-item"><input type="checkbox" data-ck="${i}" ${it.ok ? 'checked' : ''}>
+          <span>${esc(it.t)}${autoTag(it) ? ` <small class="muted">· ${autoTag(it)}</small>` : ''}</span></label>`).join('')}</div>`
+        : '<p class="muted small">ยังไม่มีรายการ — เพิ่มได้ที่ ตั้งค่า → ✅ Checklist ก่อนเข้าออเดอร์</p>'}
+    </div>`;
+  }
+  // อัปเดตแบบสด: ซ่อน/แสดงตามประเภท, ติ๊กอัตโนมัติ (ถ้าผู้ใช้ยังไม่แตะข้อนั้น), คะแนน
+  function updateChecklist(f, t) {
+    const box = $('#ckBox'); if (!box) return;
+    box.classList.toggle('hidden', f.elements.kind.value !== 'test');
+    const rr = plannedRR(t);
+    ckItems.forEach((it, i) => {
+      if (it.touched) return;
+      if (it.auto === 'rr') it.ok = rr != null && rr >= it.rr - 1e-9;
+      else if (it.auto === 'limit') it.ok = ckLimitOk === true;
+      else return;
+      const cb = box.querySelector(`[data-ck="${i}"]`); if (cb) cb.checked = it.ok;
+    });
+    const sc = $('#ckScore'); if (!sc || !ckItems.length) return;
+    const n = ckItems.filter(i => i.ok).length;
+    sc.className = n === ckItems.length ? 'pos' : 'warn-txt';
+    sc.textContent = n === ckItems.length ? `ผ่านครบ ${n}/${n} ✓` : `ผ่าน ${n}/${ckItems.length}`;
+  }
+  // ตารางวิเคราะห์: ครบทุกข้อ vs ไม่ครบ และ "ข้ามข้อนี้แล้วผลเป็นอย่างไร"
+  function ckTables(list) {
+    const withCk = list.filter(t => t.checks.length);
+    if (!withCk.length) return '';
+    return statTable('Checklist', groupStats(withCk, t => [ckOkCount(t) === t.checks.length ? '✅ ครบทุกข้อ' : '⚠️ ไม่ครบ']))
+      + statTable('ข้ามข้อ', groupStats(withCk.filter(t => t.checks.some(c => !c.ok)), t => t.checks.filter(c => !c.ok).map(c => c.t)));
+  }
+  function ckSettingsHtml() {
+    const L = S.settings.checklist;
+    return `<section class="card">
+      <h3>✅ Checklist ก่อนเข้าออเดอร์</h3>
+      <p class="muted small">ใช้กับออเดอร์ 🧪 ทดสอบ — ติ๊กก่อนเข้าออเดอร์ ถ้าไม่ครบระบบจะถามก่อนบันทึก · แก้/ลบทีหลังได้ ออเดอร์เดิมไม่เพี้ยน</p>
+      ${L.length ? `<div class="ck-rules">${L.map((c, i) => `<div class="ck-rule">
+        <span class="grow">${i + 1}. ${esc(c.text)}${c.auto ? ` <small class="muted">· ${c.auto === 'rr' ? `อัตโนมัติ RR ≥ ${c.rr}` : 'อัตโนมัติ ลิมิตวันนี้'}</small>` : ''}</span>
+        <button class="btn small" data-act="ck-up" data-id="${esc(c.id)}" ${i === 0 ? 'disabled' : ''} aria-label="ขึ้น">↑</button>
+        <button class="btn small" data-act="ck-down" data-id="${esc(c.id)}" ${i === L.length - 1 ? 'disabled' : ''} aria-label="ลง">↓</button>
+        <button class="btn small danger" data-act="ck-del" data-id="${esc(c.id)}" aria-label="ลบ">✕</button></div>`).join('')}</div>`
+        : '<p class="muted small">ยังไม่มีรายการ</p>'}
+      <label class="lbl">เพิ่มข้อใหม่</label>
+      <input id="ckText" class="full-sel" type="text" maxlength="80" placeholder="เช่น รอ CHoCH M15 ยืนยันก่อนเข้า">
+      <div class="inline wrap">
+        <select id="ckAuto"><option value="">ติ๊กเอง</option><option value="rr">อัตโนมัติ: RR ≥</option><option value="limit">อัตโนมัติ: ยังไม่ถึงลิมิตขาดทุนวันนี้</option></select>
+        <input id="ckRR" type="number" inputmode="decimal" step="any" min="0" value="2" title="ค่า RR ขั้นต่ำ (ใช้กับแบบ RR)">
+        <button class="btn primary" data-act="ck-add">เพิ่ม</button>
+      </div>
+    </section>`;
+  }
+
   function updateRR() {
     const f = $('#tradeForm'); if (!f) return;
     const g = n => { const v = f.elements[n].value.trim(); return v === '' || !Number.isFinite(+v) ? null : +v; };
@@ -1441,6 +1525,7 @@
       if ((t.side === 'buy' && t.sl > t.entry) || (t.side === 'sell' && t.sl < t.entry)) parts.push('<span class="neg">⚠️ SL อยู่ผิดฝั่ง</span>');
     }
     $('#rrInfo').innerHTML = parts.join(' · ') || '<span class="muted">ใส่จุดเข้า + SL แล้วระบบคำนวณ R ให้อัตโนมัติ</span>';
+    updateChecklist(f, t);
     // กำไรสุทธิ
     const amt = g('amount');
     const net = amt == null ? null : (f.elements.pside.value === 'loss' ? -amt : amt) - (g('commission') || 0) + (g('swap') || 0);
@@ -1511,6 +1596,7 @@
       <h2>บันทึกอะไร?</h2>
       <div class="menu-list">
         <button class="menu-btn" data-act="add-pnl"><span>📈</span><div><b>กำไร/ขาดทุนรายวัน</b><small>ยอดรวมของวัน (นับเข้าพอร์ต)</small></div></button>
+        <button class="menu-btn" data-act="add-check"><span>✅</span><div><b>เช็คลิสต์ก่อนเข้าออเดอร์</b><small>เปิดออเดอร์ทดสอบพร้อม Checklist</small></div></button>
         <button class="menu-btn" data-act="add-trade"><span>🎯</span><div><b>ออเดอร์</b><small>เก็บรูป จุดเข้า/SL/TP ไว้ทบทวน</small></div></button>
         <button class="menu-btn" data-act="add-cash-thb"><span>🏦</span><div><b>ฝาก/ถอนเงินบาท</b><small>ยอดโอนจริงจากธนาคาร (ฝั่ง USD มาจาก MT5)</small></div></button>
         <button class="menu-btn" data-act="open-calc"><span>🧮</span><div><b>คำนวณ Lot</b><small>จากยอดพอร์ต, % ความเสี่ยง และ SL</small></div></button>
@@ -1665,11 +1751,16 @@
     }
     const link = readLink(fd); if (link === null) return;
     if (formImgs.some(i => i.loading)) return toast('รอโหลดรูปเดิมสักครู่');
+    const kind = fd.get('kind') === 'real' ? 'real' : 'test';
+    const checks = kind === 'test' ? ckItems.map(i => ({ t: i.t, ok: !!i.ok })) : [];
+    const miss = checks.filter(c => !c.ok);
+    if (miss.length && !(await confirmBox(`Checklist ยังไม่ครบ ${miss.length} ข้อ: ${miss.map(c => c.t).join(', ')} — บันทึกต่อไหม?`, 'บันทึกต่อ'))) return;
     const imgs = formImgs.slice(), removed = removedImgs.slice();
     const rec = cleanTrade({
-      id: id || uid(), ...c, symbol, side: fd.get('side'), ...nums,
+      id: id || uid(), ...c, symbol, side: fd.get('side'), ...nums, checks,
       setups: $$('#setupChips .chip.on', form).map(b => b.dataset.v),
-      result: fd.get('result') || null, pnl, kind: fd.get('kind') === 'real' ? 'real' : 'test',
+      result: fd.get('result') || null, pnl, kind,
+      closeDate: old ? old.closeDate : undefined, closeTime: old ? old.closeTime : undefined, // วันที่ปิดจาก MT5 ต้องไม่หายเมื่อแก้ไข
       note: String(fd.get('note') || '').trim(), link, imageIds: imgs.map(i => i.id),
       mt5Id: old ? old.mt5Id : undefined, // เก็บเลข Position จาก MT5 ไว้ (กันนำเข้าซ้ำ)
       createdAt: old ? old.createdAt : Date.now(), updatedAt: Date.now(),
@@ -2128,7 +2219,9 @@
     return [t.date, t.time || '--:--', t.symbol, t.side.toUpperCase(), `lot=${n2(t.lot)}`, `entry=${t.entry ?? '-'}`, `sl=${t.sl ?? '-'}`,
       `tp=${t.tp ?? '-'}`, `exit=${t.exit ?? '-'}`, `ผล=${t.result ? RESULT_LABEL[t.result] : '-'}`, `net=${net == null ? '-' : net}`,
       `R=${r == null ? '-' : r.toFixed(2)}`, `session=${SESS_LABEL[sessionOf(t.time)] || '-'}`,
-      t.setups.length ? `setup=${t.setups.join('/')}` : '', t.note ? `note="${t.note.replace(/\s+/g, ' ').slice(0, 160)}"` : ''].filter(Boolean).join(' | ');
+      t.setups.length ? `setup=${t.setups.join('/')}` : '',
+      t.checks.length ? `checklist=${t.checks.filter(c => c.ok).length}/${t.checks.length}${t.checks.some(c => !c.ok) ? ` ข้าม:[${t.checks.filter(c => !c.ok).map(c => c.t).join('; ')}]` : ''}` : '',
+      t.note ? `note="${t.note.replace(/\s+/g, ' ').slice(0, 160)}"` : ''].filter(Boolean).join(' | ');
   }
   function pnlLine(p) {
     return [p.date, p.time || '', `${p.amount >= 0 ? '+' : ''}${round2(p.amount)} USD`, p.trades ? `${p.trades} ออเดอร์` : '',
@@ -2575,6 +2668,9 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
           if (++done % 20 === 0) toast(`กำลังนำเข้า ${done}/${total}...`);
         }
       }
+      if (data.settings && Array.isArray(data.settings.checklist) && !S.settings.checklist.length) {
+        applyMeta({ checklist: data.settings.checklist }); saveSettings();
+      }
       if (data.settings && Array.isArray(data.settings.setups)) {
         S.settings.setups = [...new Set([...S.settings.setups, ...data.settings.setups.map(s => String(s).trim()).filter(Boolean)])].slice(0, 50);
         saveSettings();
@@ -2750,6 +2846,21 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
         break;
       case 'add-pnl': openPnlForm(); break;
       case 'add-trade': openTradeForm(); break;
+      case 'add-check': openTradeForm(null, null, { kind: 'test' }); setTimeout(() => { const b = $('#ckBox'); if (b) b.scrollIntoView({ block: 'center' }); }, 50); break;
+      case 'ck-add': {
+        const txt = $('#ckText').value.trim().slice(0, 80), auto = $('#ckAuto').value, rr = posNum($('#ckRR').value) || 2;
+        if (!txt) return toast('พิมพ์ข้อความของข้อก่อน');
+        if (S.settings.checklist.length >= 30) return toast('เพิ่มได้สูงสุด 30 ข้อ');
+        if (S.settings.checklist.some(c => c.text.toLowerCase() === txt.toLowerCase())) return toast('มีข้อนี้แล้ว');
+        S.settings.checklist = [...S.settings.checklist, { id: uid(), text: txt, auto: ['rr', 'limit'].includes(auto) ? auto : '', rr }];
+        saveSettings(); render(); toast('เพิ่มแล้ว ✓'); break;
+      }
+      case 'ck-del': S.settings.checklist = S.settings.checklist.filter(c => c.id !== id); saveSettings(); render(); break;
+      case 'ck-up': case 'ck-down': {
+        const L = S.settings.checklist.slice(), i = L.findIndex(c => c.id === id), j = i + (t.dataset.act === 'ck-up' ? -1 : 1);
+        if (i < 0 || j < 0 || j >= L.length) break;
+        [L[i], L[j]] = [L[j], L[i]]; S.settings.checklist = L; saveSettings(); render(); break;
+      }
       case 'add-cash': openCashForm(); break;
       case 'add-cash-thb': cashView = 'THB'; openCashForm(); break;
       case 'add-on': openPnlForm(null, t.dataset.date); break;
@@ -2927,6 +3038,12 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   });
 
   document.addEventListener('input', e => {
+    // ติ๊ก Checklist เอง → ข้อนั้นไม่ถูกติ๊กอัตโนมัติทับอีก
+    if (e.target.dataset && e.target.dataset.ck !== undefined) {
+      const it = ckItems[+e.target.dataset.ck];
+      if (it) { it.ok = e.target.checked; it.touched = true; }
+      updateRR(); return;
+    }
     const id = e.target.id;
     if (id === 'pq') { pnlQuery = e.target.value; pages.pnl = 1; renderPnlBody(); }
     else if (id === 'tq') { tradeQuery = e.target.value; pages.trades = 1; renderTradesBody(); }

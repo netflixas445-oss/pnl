@@ -2,9 +2,9 @@
 // ทั้งสองแบบมีเมธอดเหมือนกัน: list / get / put / remove  (CloudStore มี watch สำหรับซิงก์แบบเรียลไทม์)
 (() => {
   'use strict';
-  const COLS = ['accounts', 'pnl', 'cash', 'trades', 'images', 'meta'];
+  const COLS = ['accounts', 'pnl', 'cash', 'trades', 'images', 'meta', 'reports'];
   const toastSoft = msg => { const t = document.getElementById('toast'); if (t) { t.textContent = msg; t.classList.add('show'); } };
-  const DB_VERSION = 2; // v2: เพิ่ม trades
+  const DB_VERSION = 3; // v2: เพิ่ม trades · v3: เพิ่ม reports (รายงาน AI)
 
   class LocalStore {
     constructor() { this.mode = 'local'; }

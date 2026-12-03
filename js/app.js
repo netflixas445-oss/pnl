@@ -350,6 +350,12 @@
     document.body.classList.remove('noscroll');
     if (!fromPop && history.state && history.state.modal) goBack();
   }
+  // หน้าต่างที่มีฟอร์มให้กรอก (บันทึกรายการ/ออเดอร์/ฝากถอน/บัญชี/คำนวณ Lot/นำเข้า/AI)
+  const isFormModal = () => modalOpen() && !!$('#sheet form');
+  async function askCloseForm() {
+    if (dialogOpen()) return;
+    if (await confirmBox('ปิดฟอร์มนี้โดยไม่บันทึก? ข้อมูลที่กรอกไว้จะหายไป', 'ปิดฟอร์ม')) closeModal();
+  }
   function showImage(src) {
     $('#viewer img').src = src; $('#viewer').classList.remove('hidden');
     history.pushState({ modal: 1, viewer: 1 }, '');
@@ -405,6 +411,8 @@
     }
     if (modalOpen()) {
       if (busy) { history.pushState({ modal: 1 }, ''); return; }
+      // ฟอร์มที่กำลังกรอก: ปุ่ม Back ไม่ปิดทันที → ถามก่อน (กันข้อมูลที่พิมพ์หาย)
+      if (isFormModal()) { history.pushState({ modal: 1 }, ''); askCloseForm(); return; }
       closeModal(true);
     }
   });
@@ -1254,7 +1262,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.13</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.14</p>`;
   }
 
   // =====================================================================
@@ -1398,7 +1406,7 @@
         <div class="chips quick">${syms.slice(0, 6).map(s => `<button type="button" class="chip" data-act="pick-sym" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div>
         ${accField(e.accountId)}
         ${seg('kind', [['real', '✅ เทรดจริง'], ['test', '🧪 ทดสอบ (ไม่ได้เทรดจริง)']], e.kind || 'test')}
-        ${ckBoxHtml(e)}
+        ${ckBoxHtml(e, !!preset.ckOn)}
         ${seg('side', [['buy', '▲ BUY', 'g'], ['sell', '▼ SELL', 'r']], e.side)}
         <div class="lbl">Setup <small class="muted">(เลือกได้หลายอัน · แก้รายการได้ในตั้งค่า)</small></div>
         ${setupList.length ? chipSelect('setupChips', setupList.map(s => [s, s]), e.setups) : '<p class="muted small">ยังไม่มี Setup — เพิ่มได้ในหน้าตั้งค่า</p>'}
@@ -1446,45 +1454,51 @@
   // =====================================================================
   let ckItems = [];    // รายการในฟอร์มที่เปิดอยู่ [{ t, ok, auto, rr, touched }]
   let ckLimitOk = null; // ผลเช็ค "ยังไม่ถึงลิมิตขาดทุนวันนี้" (คิดครั้งเดียวตอนเปิดฟอร์ม; null = ยังไม่ได้ตั้งลิมิต)
-  // ออเดอร์เดิมที่สร้างก่อนมี Checklist: ถ้าผู้ใช้ไม่ได้แตะ Checklist เลย → ไม่ถาม ไม่บันทึก (กันข้อมูลย้อนหลังเพี้ยน)
-  let ckLegacy = false, ckDirty = false;
+  // เปิด/ปิด Checklist ในฟอร์ม: ปิดไว้เป็นค่าเริ่มต้น (ประหยัดพื้นที่) เปิดเองเมื่อออเดอร์มี Checklist อยู่แล้ว
+  // หรือเปิดจากเมนู "เช็คลิสต์ก่อนเข้าออเดอร์" — ปิดอยู่ = ไม่บันทึกและไม่ถาม
+  let ckEnabled = false;
   const ckOkCount = t => t.checks.filter(c => c.ok).length;
   const ckBadge = t => {
     const n = ckOkCount(t), all = t.checks.length;
     return `<span class="ck-badge ${n === all ? 'full' : 'part'}">✓ ${n}/${all}</span>`;
   };
-  function ckBoxHtml(e) {
+  function ckBoxHtml(e, forceOn = false) {
     const rules = S.settings.checklist;
+    ckEnabled = forceOn || !!(e.checks && e.checks.length);
     // ออเดอร์เดิมที่มี Checklist แล้ว → ใช้ของเดิม (ภาพถ่าย ณ วันที่บันทึก) / ใหม่ → ใช้รายการปัจจุบัน
-    ckLegacy = !!(e.id && !(e.checks && e.checks.length));
-    ckDirty = false;
     ckItems = e.checks && e.checks.length
       ? e.checks.map(c => { const r = rules.find(x => x.text === c.t); return { t: c.t, ok: c.ok, auto: r ? r.auto : '', rr: r ? r.rr : 2, touched: true }; })
       : rules.map(r => ({ t: r.text, ok: false, auto: r.auto, rr: r.rr, touched: false }));
     const risk = riskStatus(compute());
     ckLimitOk = risk ? risk.ratio < 1 : null;
     const autoTag = it => (it.auto === 'rr' ? `อัตโนมัติ RR ≥ ${it.rr}` : it.auto === 'limit' ? 'อัตโนมัติ ลิมิตวันนี้' : '');
-    return `<div class="ck-box ${(e.kind || 'test') === 'test' ? '' : 'hidden'}" id="ckBox">
-      <div class="ck-head"><b>✅ Checklist ก่อนเข้าออเดอร์</b><span id="ckScore"></span></div>
+    return `<div class="ck-box ${ckEnabled ? 'on' : ''}" id="ckBox">
+      <div class="ck-head"><label class="ck-toggle"><input type="checkbox" id="ckOn" ${ckEnabled ? 'checked' : ''}> <b>✅ ใช้ Checklist ก่อนเข้าออเดอร์</b></label><span id="ckScore"></span></div>
+      <div id="ckBody" class="${ckEnabled ? '' : 'hidden'}">
       ${ckItems.length ? `<div class="ck-list">${ckItems.map((it, i) => `
         <label class="ck-item"><input type="checkbox" data-ck="${i}" ${it.ok ? 'checked' : ''}>
           <span>${esc(it.t)}${autoTag(it) ? ` <small class="muted">· ${autoTag(it)}</small>` : ''}</span></label>`).join('')}</div>`
         : '<p class="muted small">ยังไม่มีรายการ — เพิ่มได้ที่ ตั้งค่า → ✅ Checklist ก่อนเข้าออเดอร์</p>'}
+      </div>
     </div>`;
   }
-  // อัปเดตแบบสด: ซ่อน/แสดงตามประเภท, ติ๊กอัตโนมัติ (ถ้าผู้ใช้ยังไม่แตะข้อนั้น), คะแนน
+  // อัปเดตแบบสด: เปิด/ปิดกล่อง, ติ๊กอัตโนมัติ (ถ้าผู้ใช้ยังไม่แตะข้อนั้น), คะแนน
   function updateChecklist(f, t) {
     const box = $('#ckBox'); if (!box) return;
-    box.classList.toggle('hidden', f.elements.kind.value !== 'test');
+    box.classList.toggle('on', ckEnabled);
+    $('#ckBody').classList.toggle('hidden', !ckEnabled);
     const rr = plannedRR(t);
+    // "ยังไม่ถึงลิมิตวันนี้" ใช้ได้เฉพาะออเดอร์ของวันนี้ (ออเดอร์ย้อนหลังจาก MT5 ให้ติ๊กเอง)
+    const isToday = f.elements.date.value === today();
     ckItems.forEach((it, i) => {
       if (it.touched) return;
       if (it.auto === 'rr') it.ok = rr != null && rr >= it.rr - 1e-9;
-      else if (it.auto === 'limit') it.ok = ckLimitOk === true;
+      else if (it.auto === 'limit') it.ok = isToday && ckLimitOk === true;
       else return;
       const cb = box.querySelector(`[data-ck="${i}"]`); if (cb) cb.checked = it.ok;
     });
-    const sc = $('#ckScore'); if (!sc || !ckItems.length) return;
+    const sc = $('#ckScore'); if (!sc) return;
+    if (!ckEnabled || !ckItems.length) { sc.textContent = ''; return; }
     const n = ckItems.filter(i => i.ok).length;
     sc.className = n === ckItems.length ? 'pos' : 'warn-txt';
     sc.textContent = n === ckItems.length ? `ผ่านครบ ${n}/${n} ✓` : `ผ่าน ${n}/${ckItems.length}`;
@@ -1500,7 +1514,8 @@
     const L = S.settings.checklist;
     return `<section class="card">
       <h3>✅ Checklist ก่อนเข้าออเดอร์</h3>
-      <p class="muted small">ใช้กับออเดอร์ 🧪 ทดสอบ — ติ๊กก่อนเข้าออเดอร์ ถ้าไม่ครบระบบจะถามก่อนบันทึก · แก้/ลบทีหลังได้ ออเดอร์เดิมไม่เพี้ยน</p>
+      <p class="muted small">ใช้ได้ทั้งออเดอร์ ✅ จริงและ 🧪 ทดสอบ — ในฟอร์มออเดอร์ติ๊ก "ใช้ Checklist" เพื่อเปิด ถ้าไม่ครบระบบจะถามก่อนบันทึก · แก้/ลบทีหลังได้ ออเดอร์เดิมไม่เพี้ยน
+        · ข้อ "ลิมิตวันนี้" ติ๊กอัตโนมัติเฉพาะออเดอร์ของวันนี้</p>
       ${L.length ? `<div class="ck-rules">${L.map((c, i) => `<div class="ck-rule">
         <span class="grow">${i + 1}. ${esc(c.text)}${c.auto ? ` <small class="muted">· ${c.auto === 'rr' ? `อัตโนมัติ RR ≥ ${c.rr}` : 'อัตโนมัติ ลิมิตวันนี้'}</small>` : ''}</span>
         <button class="btn small" data-act="ck-up" data-id="${esc(c.id)}" ${i === 0 ? 'disabled' : ''} aria-label="ขึ้น">↑</button>
@@ -1756,8 +1771,8 @@
     const link = readLink(fd); if (link === null) return;
     if (formImgs.some(i => i.loading)) return toast('รอโหลดรูปเดิมสักครู่');
     const kind = fd.get('kind') === 'real' ? 'real' : 'test';
-    const useCk = kind === 'test' && !(ckLegacy && !ckDirty);
-    const checks = useCk ? ckItems.map(i => ({ t: i.t, ok: !!i.ok })) : (kind === 'test' && old ? old.checks : []);
+    // Checklist ใช้ได้ทั้งออเดอร์จริงและทดสอบ — บันทึกเฉพาะเมื่อเปิดใช้
+    const checks = ckEnabled ? ckItems.map(i => ({ t: i.t, ok: !!i.ok })) : [];
     const miss = checks.filter(c => !c.ok);
     if (miss.length && !(await confirmBox(`Checklist ยังไม่ครบ ${miss.length} ข้อ: ${miss.map(c => c.t).join(', ')} — บันทึกต่อไหม?`, 'บันทึกต่อ'))) return;
     const imgs = formImgs.slice(), removed = removedImgs.slice();
@@ -2806,8 +2821,11 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   document.addEventListener('click', async e => {
     const t = e.target.closest('[data-act],[data-tab]');
     if (!t) {
-      if (e.target.id === 'modal') closeModal();
-      else if (e.target.closest('#viewer')) hideViewer();
+      if (e.target.id === 'modal') {
+        // ฟอร์มไม่ปิดเมื่อกดพื้นที่ว่างข้างนอก (กันเผลอกดแล้วข้อมูลหาย) — ปิดได้ด้วยปุ่ม ยกเลิก/บันทึก เท่านั้น
+        if (isFormModal()) { const s = $('#sheet'); s.classList.remove('nudge'); void s.offsetWidth; s.classList.add('nudge'); }
+        else closeModal();
+      } else if (e.target.closest('#viewer')) hideViewer();
       return;
     }
     if (t.tagName === 'A') e.preventDefault();
@@ -2851,7 +2869,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
         break;
       case 'add-pnl': openPnlForm(); break;
       case 'add-trade': openTradeForm(); break;
-      case 'add-check': openTradeForm(null, null, { kind: 'test' }); setTimeout(() => { const b = $('#ckBox'); if (b) b.scrollIntoView({ block: 'center' }); }, 50); break;
+      case 'add-check': openTradeForm(null, null, { kind: 'test', ckOn: true }); setTimeout(() => { const b = $('#ckBox'); if (b) b.scrollIntoView({ block: 'center' }); }, 50); break;
       case 'ck-add': {
         const txt = $('#ckText').value.trim().slice(0, 80), auto = $('#ckAuto').value, rr = posNum($('#ckRR').value) || 2;
         if (!txt) return toast('พิมพ์ข้อความของข้อก่อน');
@@ -3046,9 +3064,10 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     // ติ๊ก Checklist เอง → ข้อนั้นไม่ถูกติ๊กอัตโนมัติทับอีก
     if (e.target.dataset && e.target.dataset.ck !== undefined) {
       const it = ckItems[+e.target.dataset.ck];
-      if (it) { it.ok = e.target.checked; it.touched = true; ckDirty = true; }
+      if (it) { it.ok = e.target.checked; it.touched = true; }
       updateRR(); return;
     }
+    if (e.target.id === 'ckOn') { ckEnabled = e.target.checked; updateRR(); return; }
     const id = e.target.id;
     if (id === 'pq') { pnlQuery = e.target.value; pages.pnl = 1; renderPnlBody(); }
     else if (id === 'tq') { tradeQuery = e.target.value; pages.trades = 1; renderTradesBody(); }
@@ -3104,7 +3123,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     if (e.key !== 'Escape') return;
     if (viewerOpen()) hideViewer();
     else if (dialogOpen()) closeDialog(false);
-    else if (modalOpen()) closeModal();
+    else if (modalOpen()) { if (isFormModal()) askCloseForm(); else closeModal(); }
   });
 
   document.addEventListener('visibilitychange', () => {

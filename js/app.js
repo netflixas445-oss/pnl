@@ -1092,7 +1092,8 @@
         ${r != null ? `<span class="${cls(r)}">${fmtR(r)}</span>` : ''}
         ${t.setups.map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>
       ${t.note ? `<div class="item-note">${esc(t.note)}</div>` : ''}
-      <button class="btn small" data-act="rv-edit" data-id="${esc(t.id)}">✏️ แก้ไขออเดอร์</button>`;
+      <div class="rv-acts"><button class="btn small" data-act="rv-edit" data-id="${esc(t.id)}">✏️ แก้ไขออเดอร์</button>
+        <button class="btn small primary" data-act="rv-ai" data-id="${esc(t.id)}">🤖 ให้ AI ดูรูปนี้</button></div>`;
   }
   function moveReview(d) {
     if (!review) return;
@@ -1242,7 +1243,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.9</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.10</p>`;
   }
 
   // =====================================================================
@@ -1421,7 +1422,7 @@
         <label>บันทึก / บทเรียน<textarea name="note" rows="3" maxlength="2000" placeholder="เช่น เข้าตาม OB H1 รอ CHoCH M15 / ออกเร็วไปเพราะกลัว">${esc(e.note)}</textarea></label>
         ${linkField(e.link)}
         ${imgSection()}
-        ${entry && entry.imageIds.length ? `<button type="button" class="btn ai-img-btn" data-act="ai-img" data-id="${esc(entry.id)}">🤖 ให้ AI ดูรูปออเดอร์นี้</button>` : ''}
+        <div id="aiImgSlot"></div>
         ${formActions(entry ? 'del-trade' : '')}
       </form>`);
     initImgs(e.imageIds);
@@ -1453,6 +1454,12 @@
     el.innerHTML = formImgs.map(i => `<div class="thumb">
       ${i.data ? `<img src="${esc(i.data)}" data-act="view-img" alt="">` : `<div class="ph">${i.loading ? 'กำลังโหลด...' : 'โหลดรูปไม่ได้'}</div>`}
       <button type="button" class="x" data-act="rm-img" data-id="${esc(i.id)}" aria-label="ลบรูป">✕</button></div>`).join('');
+    // ฟอร์มออเดอร์: ปุ่ม "ให้ AI ดูรูป" ขึ้นทันทีที่มีรูป (ถ้ารูปยังไม่บันทึก ระบบจะเตือนให้บันทึกก่อน)
+    const slot = $('#aiImgSlot'), f = $('#tradeForm');
+    if (slot && f) {
+      slot.innerHTML = formImgs.length
+        ? `<button type="button" class="btn ai-img-btn" data-act="ai-img-form" data-id="${esc(f.dataset.id || '')}">🤖 ให้ AI ดูรูปออเดอร์นี้</button>` : '';
+    }
   }
 
   function openCashForm(entry) {
@@ -2406,13 +2413,32 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
           <button class="btn" data-act="ai-range-open">📊 รีวิวช่วงเวลา</button>
         </div>
         <label class="check ai-test"><input type="checkbox" id="aiTest" ${P.aiTest ? 'checked' : ''}> รวมออเดอร์ 🧪 ทดสอบด้วย (แยกหัวข้อ ให้ AI เทียบแผนกับที่เทรดจริง)</label>
-        <p class="muted small">ปกติ AI วิเคราะห์เฉพาะออเดอร์ ✅ จริง · สรุปวันอื่นได้โดยกดวันในปฏิทิน · ให้ AI ดูรูปได้ในฟอร์มออเดอร์ที่แนบรูป</p>
+        <p class="muted small">ปกติ AI วิเคราะห์เฉพาะออเดอร์ ✅ จริง · สรุปวันอื่นได้โดยกดวันในปฏิทิน</p>
+      </section>
+      <section class="card">
+        <div class="card-h"><h3>🖼️ ให้ AI ดูรูปออเดอร์</h3><button class="btn small" data-act="ai-gallery">ดูทั้งหมด ›</button></div>
+        ${aiImgPicker()}
       </section>
       <section class="card">
         <div class="card-h"><h3>📚 รายงานที่เคยทำ</h3><small class="muted" id="aiCostSum"></small></div>
         <div id="aiList"><div class="muted small">กำลังโหลด...</div></div>
       </section>`;
+    loadThumbs($('#view'));
     ensureReports().then(drawAiList, err => { const el = $('#aiList'); if (el) el.innerHTML = `<div class="alert danger small">โหลดรายงานไม่สำเร็จ: ${esc(errMsg(err))}</div>`; });
+  }
+  // ออเดอร์ล่าสุดที่มีรูป 6 รายการ — แตะเพื่อให้ AI ดูรูปได้ทันที
+  function aiImgPicker() {
+    const list = S.trades.filter(t => inAcc(t) && t.imageIds.length).sort(byDateDesc).slice(0, 6);
+    if (!list.length) return '<p class="muted small">ยังไม่มีออเดอร์ที่แนบรูป — แท็บ 🎯 ออเดอร์ → เปิดออเดอร์ → "+ เพิ่มรูป" แล้วกดบันทึก</p>';
+    return `<div class="gallery">${list.map(t => {
+      const net = tradeNet(t);
+      return `<button class="g-tile" data-act="ai-img" data-id="${esc(t.id)}">
+        <div class="tthumb" data-img="${esc(t.imageIds[0])}"></div>
+        <div class="g-cap"><b>${esc(t.symbol)}</b> <span class="side ${t.side}">${t.side.toUpperCase()}</span>
+          ${t.kind === 'test' ? '<span class="kind-test">🧪</span>' : ''}
+          ${net != null ? `<b class="${cls(net)}">${fmtMoney(net, t.currency, true)}</b>` : ''}<br><small>${fmtShort(t.date)}${t.time ? ' ' + t.time : ''} · แตะเพื่อวิเคราะห์</small></div>
+      </button>`;
+    }).join('')}</div>`;
   }
   function drawAiList() {
     const el = $('#aiList'); if (!el || !S.reportsLoaded) return;
@@ -2766,6 +2792,13 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
       }
       case 'ai-range-go': { const f = $('#aiRangeForm'); if (f) aiRange(f.elements.from.value, f.elements.to.value); break; }
       case 'ai-img': aiImage(id); break;
+      case 'ai-img-form': {
+        // รูปที่เพิ่งแนบยังไม่ได้บันทึก → ต้องบันทึกก่อน (AI ใช้รูปที่บันทึกไว้)
+        if (!id || formImgs.some(i => i.isNew) || removedImgs.length) { toast('กด "บันทึก" ออเดอร์ก่อน แล้วเปิดออเดอร์อีกครั้งเพื่อให้ AI ดูรูป', 4000); break; }
+        aiImage(id); break;
+      }
+      case 'rv-ai': { const tid = id; closeReview('replace'); aiImage(tid); break; }
+      case 'ai-gallery': tab = 'trades'; tradeView = 'gallery'; tradeScope = 'all'; pages.trades = 1; render(); window.scrollTo(0, 0); break;
       case 'ai-reports': openReports(); break;
       case 'ai-view': viewReport(id); break;
       case 'ai-del': deleteReport(id, t); break;

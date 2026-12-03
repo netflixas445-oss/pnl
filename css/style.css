@@ -393,6 +393,7 @@ details.calc[open] summary { margin-bottom: 10px; }
 .rv-info { background: var(--card); border-top: 1px solid var(--line); padding: 12px 14px calc(env(safe-area-inset-bottom) + 12px); max-height: 38vh; overflow-y: auto; }
 .rv-info .item-meta .chip { padding: 0 8px; font-size: 11px; }
 .rv-info .btn { margin-top: 8px; }
+.rv-acts { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* ===== v2.4: USD portfolio + THB wallet ===== */
 .stats.three, .grid2.three { grid-template-columns: repeat(3, 1fr); }

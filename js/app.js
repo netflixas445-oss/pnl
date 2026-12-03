@@ -29,7 +29,7 @@
   const shiftMonth = (k, n) => { const [y, m] = k.split('-').map(Number); return monthKey(new Date(y, m - 1 + n, 1)); };
   const round2 = n => { const r = Math.round(n * 100) / 100; return Object.is(r, -0) ? 0 : r; };
   const SYM = { USD: '$', THB: '฿' };
-  const fmtMoney = (n, cur = P.cur, sign = false) => {
+  const fmtMoney = (n, cur = 'USD', sign = false) => {
     n = round2(n);
     const s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     return (n < 0 ? '-' : sign && n > 0 ? '+' : '') + SYM[cur] + s;
@@ -125,7 +125,7 @@
     accounts: [], pnl: [], cash: [], trades: [],
     settings: {
       rate: 36, setups: DEFAULT_SETUPS.slice(),
-      lossLimit: { value: 0, unit: 'THB' }, target: { value: 0, cur: 'THB' },
+      lossLimit: { value: 0, unit: 'USD' }, target: { value: 0, cur: 'USD' },
       lastBackup: 0, backupSnooze: 0,
       contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
     },
@@ -149,6 +149,7 @@
   let tradeMonth = monthKey(new Date());
   let tradeScope = 'month', tradeSetup = '', tradeSym = '', tradeQuery = '', pnlQuery = '';
   let tradeSess = '', tradeOut = '', tradeView = 'list';
+  let cashView = 'USD'; // แท็บฝาก/ถอน: 'USD' (พอร์ต MT5) หรือ 'THB' (เงินบาท)
   let tradeCharts = [];
   let review = null;   // { items: [{ t, imgId, k, n }], i }
   let mt5 = null;      // ข้อมูลที่อ่านจากไฟล์ MT5 (รอยืนยันนำเข้า)
@@ -162,16 +163,16 @@
   //  domain calculations
   // =====================================================================
   const inAcc = r => P.account === 'all' || r.accountId === P.account;
-  const conv = (amount, currency, rate, to = P.cur) => {
-    if (currency === to) return amount;
-    const r = rate || S.settings.rate;
-    return to === 'THB' ? amount * r : amount / r;
-  };
-  const val = (r, to = P.cur) => conv(r.amount, r.currency, r.rate, to);
-  const cashVal = (r, to = P.cur) => (r.type === 'deposit' ? 1 : -1) * val(r, to);
+  // v2.4: พอร์ต = USD เท่านั้น (ตรงกับ MT5) · เงินบาทเป็นกระเป๋าแยก ไม่มีการแปลงเรท
+  const isUSD = r => r.currency !== 'THB';
+  const val = r => (isUSD(r) ? r.amount : 0);                                    // กำไร/ขาดทุนที่นับในพอร์ต
+  const cashVal = r => (isUSD(r) ? (r.type === 'deposit' ? 1 : -1) * r.amount : 0); // ฝาก/ถอนที่นับในพอร์ต
+  const portCash = r => inAcc(r) && isUSD(r);   // ฝาก/ถอน USD (พอร์ต MT5)
+  const thbCash = r => inAcc(r) && !isUSD(r);   // ฝาก/ถอนเงินบาท (กระเป๋าแยก)
+  const portPnl = r => inAcc(r) && isUSD(r);
   // กำไรสุทธิของออเดอร์ = กำไร − ค่าคอม + Swap (null ถ้าไม่ได้ใส่กำไร)
   const tradeNet = t => (t.pnl == null ? null : round2(t.pnl - (t.commission || 0) + (t.swap || 0)));
-  const tradeVal = (t, to = P.cur) => (t.pnl == null ? 0 : conv(tradeNet(t), t.currency, t.rate, to));
+  const tradeVal = t => (t.pnl == null || !isUSD(t) ? 0 : tradeNet(t));
   const accName = id => (S.accounts.find(a => a.id === id) || {}).name || '-';
   const defaultAcc = () => (P.account !== 'all' && S.accounts.some(a => a.id === P.account) ? P.account : S.accounts[0].id);
   const upsert = (arr, rec) => { const i = arr.findIndex(x => x.id === rec.id); i >= 0 ? (arr[i] = rec) : arr.push(rec); };
@@ -262,8 +263,18 @@
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
     // หมายเหตุ: ห้ามใช้ optNum(x) >= 0 ตรงๆ เพราะ null >= 0 เป็น true ใน JS
     const nonNeg = v => { const n = optNum(v); return n !== null && n >= 0 ? n : null; };
-    if (m.lossLimit && nonNeg(m.lossLimit.value) !== null && ['THB', 'USD', 'PCT'].includes(m.lossLimit.unit)) s.lossLimit = { value: nonNeg(m.lossLimit.value), unit: m.lossLimit.unit };
-    if (m.target && nonNeg(m.target.value) !== null) s.target = { value: nonNeg(m.target.value), cur: cur2(m.target.cur) };
+    // v2.4: ลิมิต/เป้าหมายเป็น USD เท่านั้น — ค่าเดิมที่ตั้งเป็นบาทแปลงเป็น USD ครั้งเดียวด้วยเรทที่บันทึกไว้
+    const toUsd = v => Math.round((v / (s.rate || 36)) * 100) / 100;
+    if (m.lossLimit && nonNeg(m.lossLimit.value) !== null && ['THB', 'USD', 'PCT'].includes(m.lossLimit.unit)) {
+      const v = nonNeg(m.lossLimit.value);
+      if (m.lossLimit.unit === 'THB') { s.lossLimit = { value: toUsd(v), unit: 'USD' }; applyMeta.dirty = true; }
+      else s.lossLimit = { value: v, unit: m.lossLimit.unit };
+    }
+    if (m.target && nonNeg(m.target.value) !== null) {
+      const v = nonNeg(m.target.value);
+      if (m.target.cur === 'THB') { s.target = { value: toUsd(v), cur: 'USD' }; applyMeta.dirty = true; }
+      else s.target = { value: v, cur: 'USD' };
+    }
     if (nonNeg(m.lastBackup) !== null) s.lastBackup = nonNeg(m.lastBackup);
     if (nonNeg(m.backupSnooze) !== null) s.backupSnooze = nonNeg(m.backupSnooze);
     if (m.contracts && typeof m.contracts === 'object') {
@@ -383,9 +394,12 @@
   //  compute (dashboard statistics)
   // =====================================================================
   function compute() {
-    const pnl = S.pnl.filter(inAcc), cash = S.cash.filter(inAcc);
-    const dep = sum(cash.filter(c => c.type === 'deposit').map(c => val(c)));
-    const wd = sum(cash.filter(c => c.type === 'withdraw').map(c => val(c)));
+    const pnl = S.pnl.filter(portPnl), cash = S.cash.filter(portCash);
+    const dep = sum(cash.filter(c => c.type === 'deposit').map(c => c.amount));
+    const wd = sum(cash.filter(c => c.type === 'withdraw').map(c => c.amount));
+    const thb = S.cash.filter(thbCash);
+    const thbDep = sum(thb.filter(c => c.type === 'deposit').map(c => c.amount));
+    const thbWd = sum(thb.filter(c => c.type === 'withdraw').map(c => c.amount));
     const total = sum(pnl.map(p => val(p)));
     const byDay = {}, byMonth = {}, dayMeta = {};
     let trades = 0;
@@ -469,41 +483,28 @@
       wdStat, cmp: { cur: mstat(mk), prev: mstat(shiftMonth(mk, -1)) },
       dd: { now: ddNow, nowP: ddNowP, max: maxDD, maxP: maxDDp },
       disc, moodStat,
-      wallets: {
-        USD: wallet(cash, pnl, 'USD'), THB: wallet(cash, pnl, 'THB'),
-      },
+      thb: { dep: thbDep, wd: thbWd, net: thbDep - thbWd, n: thb.length },
     };
-  }
-  function wallet(cash, pnl, c) {
-    const net = sum(cash.filter(x => x.currency === c).map(x => (x.type === 'deposit' ? 1 : -1) * x.amount));
-    const p = sum(pnl.filter(x => x.currency === c).map(x => x.amount));
-    return { net, pnl: p, bal: net + p };
   }
 
   function riskStatus(c) {
     const L = S.settings.lossLimit;
     if (!(L.value > 0)) return null;
-    const t = today();
-    let limit, todayPnl, cur;
-    if (L.unit === 'PCT') {
-      cur = P.cur;
-      todayPnl = c.today;
-      limit = ((c.balance - c.today) * L.value) / 100;
-    } else {
-      cur = L.unit; limit = L.value;
-      todayPnl = sum(S.pnl.filter(p => inAcc(p) && p.date === t).map(p => val(p, cur)));
-    }
+    const todayPnl = c.today;
+    const limit = L.unit === 'PCT' ? ((c.balance - c.today) * L.value) / 100 : L.value;
     if (!(limit > 0)) return null;
     const loss = -Math.min(0, todayPnl);
-    return { limit, loss, todayPnl, cur, ratio: loss / limit, unit: L.unit, value: L.value };
+    return { limit, loss, todayPnl, cur: 'USD', ratio: loss / limit, unit: L.unit, value: L.value };
   }
   function targetStatus() {
     const T = S.settings.target;
     if (!(T.value > 0)) return null;
     const mk = today().slice(0, 7);
-    const got = sum(S.pnl.filter(p => inAcc(p) && p.date.startsWith(mk)).map(p => val(p, T.cur)));
-    return { got, target: T.value, cur: T.cur, ratio: got / T.value };
+    const got = sum(S.pnl.filter(p => portPnl(p) && p.date.startsWith(mk)).map(val));
+    return { got, target: T.value, cur: 'USD', ratio: got / T.value };
   }
+  // กำไร/ขาดทุนเก่าที่ลงเป็นเงินบาท (v2.4 ไม่นับในพอร์ตแล้ว → ให้ผู้ใช้กดลบ)
+  const legacyThbPnl = () => S.pnl.filter(p => !isUSD(p));
   function backupDue() {
     const n = S.pnl.length + S.cash.length + S.trades.length;
     if (n < 5) return false;
@@ -533,7 +534,6 @@
   }
 
   function renderHeader() {
-    $$('.cur-toggle button').forEach(b => b.classList.toggle('active', b.dataset.v === P.cur));
     const sel = $('#accountSel');
     sel.classList.toggle('hidden', S.accounts.length < 2);
     sel.innerHTML = `<option value="all">ทุกบัญชี</option>` +
@@ -551,13 +551,18 @@
     : '<span class="pos">0.0% <small>ที่จุดสูงสุด</small></span>';
 
   function renderDashboard() {
-    const c = compute(), cur = P.cur;
+    const c = compute(), cur = 'USD';
     const risk = riskStatus(c), tgt = targetStatus();
-    const empty = !S.pnl.some(inAcc) && !S.cash.some(inAcc);
+    const empty = !S.pnl.some(portPnl) && !S.cash.some(portCash);
+    const legacy = legacyThbPnl();
     const mTot = c.byMonth[calMonth] || 0;
     const hasDisc = c.disc.some(g => g.n) || Object.keys(c.moodStat).length;
 
     let banners = '';
+    if (legacy.length) {
+      banners += `<div class="alert warn">🧹 พบกำไร/ขาดทุนที่ลงเป็น<b>เงินบาท</b> ${legacy.length} รายการ — ตอนนี้พอร์ตนับเป็น USD อย่างเดียว รายการเหล่านี้จึงไม่ถูกนับแล้ว
+        <div class="alert-actions"><button class="btn small danger" data-act="del-thb-pnl">ลบทิ้ง ${legacy.length} รายการ</button></div></div>`;
+    }
     if (backupDue()) {
       const days = S.settings.lastBackup ? Math.floor((Date.now() - S.settings.lastBackup) / DAY_MS) : 0;
       banners += `<div class="alert info">💾 ${S.settings.lastBackup ? `ไม่ได้สำรองข้อมูลมา ${days} วันแล้ว` : 'ยังไม่เคยสำรองข้อมูลเป็นไฟล์'}
@@ -581,7 +586,7 @@
       ${banners}
       ${empty ? `<div class="card hint-card">👋 เริ่มต้นใช้งาน: ไปที่แท็บ <b>ฝาก/ถอน</b> เพื่อบันทึกเงินฝากก้อนแรก แล้วบันทึกกำไร/ขาดทุนรายวันด้วยปุ่ม <b>+</b></div>` : ''}
       <section class="card hero">
-        <div class="label">ยอดเงินคงเหลือ (${cur})${P.account !== 'all' ? ' · ' + esc(accName(P.account)) : ''}</div>
+        <div class="label">💵 พอร์ต USD (MT5)${P.account !== 'all' ? ' · ' + esc(accName(P.account)) : ''}</div>
         <div class="big">${fmtMoney(c.balance)}</div>
         <div class="sub">กำไร/ขาดทุนสะสม <b class="${cls(c.total)}">${fmtMoney(c.total, cur, true)}</b>
           <span class="pill ${cls(c.total)}">${c.pct >= 0 ? '+' : ''}${c.pct.toFixed(2)}%</span></div>
@@ -590,8 +595,17 @@
       <section class="grid2">
         ${tile('วันนี้', c.today, true)}${tile('สัปดาห์นี้', c.week, true)}
         ${tile('เดือนนี้', c.month, true)}${tile('ปีนี้', c.year, true)}
-        ${tile('ฝากรวม', c.dep)}${tile('ถอนรวม', c.wd)}
+        ${tile('ฝากรวม (USD)', c.dep)}${tile('ถอนรวม (USD)', c.wd)}
       </section>
+
+      ${c.thb.n ? `<section class="card thb-card">
+        <h3>🏦 เงินบาท <small>(ยอดโอนจริง · แยกจากพอร์ต ไม่แปลงเรท)</small></h3>
+        <div class="stats three">
+          ${statRow('ฝากรวม', fmtMoney(c.thb.dep, 'THB'))}
+          ${statRow('ถอนรวม', fmtMoney(c.thb.wd, 'THB'))}
+          ${statRow('สุทธิที่ลงไป', `<span class="${c.thb.net > 0 ? '' : 'pos'}">${fmtMoney(c.thb.net, 'THB')}</span>`)}
+        </div>
+      </section>` : ''}
 
       <section class="card">
         <h3>ความเสี่ยง & เป้าหมาย</h3>
@@ -669,18 +683,7 @@
         ${Object.keys(c.moodStat).length ? `<table class="tbl"><thead><tr><th>อารมณ์</th><th>วัน</th><th>Win</th><th>เฉลี่ย/วัน</th></tr></thead><tbody>
           ${MOODS.filter(([k]) => c.moodStat[k]).map(([k, l]) => groupRow(l, c.moodStat[k])).join('')}
         </tbody></table>` : ''}
-      </section>` : ''}
-
-      <section class="card">
-        <h3>แยกตามสกุลเงิน <small>(ยอดจริง ไม่แปลงค่า)</small></h3>
-        <div class="wallets">${['USD', 'THB'].map(k => {
-          const x = c.wallets[k];
-          return `<div class="wallet"><div class="wallet-h">${k === 'USD' ? '$ USD' : '฿ THB'}</div>
-            <div class="row"><span>ฝากสุทธิ</span><b>${fmtMoney(x.net, k)}</b></div>
-            <div class="row"><span>กำไร/ขาดทุน</span><b class="${cls(x.pnl)}">${fmtMoney(x.pnl, k, true)}</b></div>
-            <div class="row total"><span>คงเหลือ</span><b>${fmtMoney(x.bal, k)}</b></div></div>`;
-        }).join('')}</div>
-      </section>`;
+      </section>` : ''}`;
     drawCharts(c, wdShown);
   }
 
@@ -722,8 +725,8 @@
     const noData = (id, msg = 'ยังไม่มีข้อมูล') => { const el = $('#' + id); if (el) el.parentElement.innerHTML = `<div class="empty">${msg}</div>`; };
     if (!window.Chart) { ['eqChart', 'moChart', 'wdChart'].forEach(id => noData(id, 'โหลดกราฟไม่ได้ (ตรวจสอบอินเทอร์เน็ต)')); return; }
     const ev = [
-      ...S.cash.filter(inAcc).map(x => ({ d: x.date, v: cashVal(x), p: 0 })),
-      ...S.pnl.filter(inAcc).map(x => ({ d: x.date, v: val(x), p: val(x) })),
+      ...S.cash.filter(portCash).map(x => ({ d: x.date, v: cashVal(x), p: 0 })),
+      ...S.pnl.filter(portPnl).map(x => ({ d: x.date, v: val(x), p: val(x) })),
     ].sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
     const labels = [], bal = [], cum = [];
     let b = 0, cp = 0;
@@ -772,7 +775,7 @@
     return `<button class="item" data-act="edit-pnl" data-id="${esc(p.id)}">
       <div class="item-main">
         <b class="${cls(p.amount)}">${fmtMoney(p.amount, p.currency, true)}</b>
-        ${p.currency !== P.cur ? `<small class="muted">≈ ${fmtMoney(val(p), undefined, true)}</small>` : ''}
+        ${!isUSD(p) ? '<small class="muted">เงินบาท · ไม่นับในพอร์ต</small>' : ''}
         ${p.discipline ? `<span class="stars-sm">${'★'.repeat(p.discipline)}<i>${'★'.repeat(5 - p.discipline)}</i></span>` : ''}
       </div>
       ${p.note ? `<div class="item-note">${esc(p.note)}</div>` : ''}
@@ -1061,31 +1064,42 @@
 
   // ---------- ฝาก/ถอน ----------
   function renderCash() {
-    const rows = S.cash.filter(inAcc).sort((a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : a.date < b.date ? 1 : -1));
+    const thbView = cashView === 'THB';
+    const rows = S.cash.filter(thbView ? thbCash : portCash)
+      .sort((a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : a.date < b.date ? 1 : -1));
     const c = compute();
+    const dep = thbView ? c.thb.dep : c.dep, wd = thbView ? c.thb.wd : c.wd, cur = thbView ? 'THB' : 'USD';
     $('#view').innerHTML = `
-      <section class="grid2 two">${tile('ฝากรวม', c.dep)}${tile('ถอนรวม', c.wd)}</section>
-      <section class="card summary">
-        <div><span class="label">เงินฝากสุทธิ (${P.cur})</span><div class="num">${fmtMoney(c.dep - c.wd)}</div></div>
+      <div class="seg wide cash-tabs">
+        <button data-act="cash-view" data-v="USD" class="${thbView ? '' : 'active'}">💵 USD (พอร์ต MT5)</button>
+        <button data-act="cash-view" data-v="THB" class="${thbView ? 'active' : ''}">🏦 เงินบาท (โอนจริง)</button>
+      </div>
+      <section class="grid2 three">
+        <div class="tile"><div class="label">ฝากรวม</div><div class="num">${fmtMoney(dep, cur)}</div></div>
+        <div class="tile"><div class="label">ถอนรวม</div><div class="num">${fmtMoney(wd, cur)}</div></div>
+        <div class="tile"><div class="label">สุทธิ</div><div class="num">${fmtMoney(dep - wd, cur)}</div></div>
       </section>
+      <p class="muted small cash-hint">${thbView
+        ? 'เงินบาทที่โอนเข้า-ออกจริงจากธนาคาร · แยกจากพอร์ต ไม่นำไปคำนวณกำไร/ขาดทุน'
+        : 'เงินเข้า-ออกพอร์ต MT5 เป็น USD · นำเข้าจาก MT5 ได้ที่หน้าตั้งค่า'}</p>
       ${rows.length ? `<section class="card list">${rows.map(r => `
         <button class="item row-item" data-act="edit-cash" data-id="${esc(r.id)}">
           <div class="badge ${r.type}">${r.type === 'deposit' ? 'ฝาก' : 'ถอน'}</div>
           <div class="grow">
-            <div><b>${fmtMoney(r.amount, r.currency)}</b>
-              ${r.currency !== P.cur ? `<small class="muted">≈ ${fmtMoney(val(r))}</small>` : ''}</div>
-            <div class="item-meta"><span>${fmtDate(r.date)}</span><span>@${r.rate || S.settings.rate}</span>
+            <div><b>${fmtMoney(r.amount, r.currency)}</b></div>
+            <div class="item-meta"><span>${fmtDate(r.date)}</span>
+              ${r.id.startsWith('mt5c-') ? '<span>MT5</span>' : ''}
               ${S.accounts.length > 1 ? `<span>🏦 ${esc(accName(r.accountId))}</span>` : ''}</div>
             ${r.note ? `<div class="item-note">${esc(r.note)}</div>` : ''}
           </div>
-        </button>`).join('')}</section>` : '<div class="empty">ยังไม่มีรายการฝาก/ถอน<br>กดปุ่ม + เพื่อเพิ่ม</div>'}`;
+        </button>`).join('')}</section>` : `<div class="empty">ยังไม่มีรายการ${thbView ? 'เงินบาท' : ' USD'}<br>กดปุ่ม + เพื่อเพิ่ม</div>`}`;
   }
 
   // ---------- ตั้งค่า ----------
   function renderSettings() {
     const cloud = store.mode === 'cloud';
     const L = S.settings.lossLimit, T = S.settings.target, pin = pinCfg();
-    const curOpts = (sel, withPct) => `<option value="THB" ${sel === 'THB' ? 'selected' : ''}>฿ บาท</option><option value="USD" ${sel === 'USD' ? 'selected' : ''}>$ USD</option>${withPct ? `<option value="PCT" ${sel === 'PCT' ? 'selected' : ''}>% ของพอร์ต</option>` : ''}`;
+    const curOpts = (sel, withPct) => `<option value="USD" ${sel === 'USD' ? 'selected' : ''}>$ USD</option>${withPct ? `<option value="PCT" ${sel === 'PCT' ? 'selected' : ''}>% ของพอร์ต</option>` : ''}`;
     $('#view').innerHTML = `
       <section class="card">
         <h3>บัญชีผู้ใช้</h3>
@@ -1102,16 +1116,6 @@
         <label class="lbl">เป้ากำไรต่อเดือน <small class="muted">(0 = ปิด)</small></label>
         <div class="inline"><input id="tgtVal" type="number" inputmode="decimal" step="any" min="0" value="${T.value || ''}" placeholder="0"><select id="tgtCur">${curOpts(T.cur, false)}</select></div>
         <div class="actions left"><button class="btn primary" data-act="save-risk">บันทึก</button></div>
-      </section>
-
-      <section class="card">
-        <h3>อัตราแลกเปลี่ยนเริ่มต้น</h3>
-        <p class="muted small">ใช้เป็นค่าตั้งต้นตอนบันทึกรายการใหม่ (แต่ละรายการแก้เรทของวันนั้นได้)</p>
-        <div class="inline"><span>1 USD =</span><input id="rateInput" type="number" inputmode="decimal" step="any" min="0" value="${S.settings.rate}"><span>บาท</span></div>
-        <div class="actions left">
-          <button class="btn" data-act="fetch-rate">ดึงเรทล่าสุด</button>
-          <button class="btn primary" data-act="save-rate">บันทึก</button>
-        </div>
       </section>
 
       <section class="card">
@@ -1169,7 +1173,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.3</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.4</p>`;
   }
 
   // =====================================================================
@@ -1212,7 +1216,7 @@
   }
 
   function openPnlForm(entry, date) {
-    const e = entry || { date: date || today(), accountId: defaultAcc(), currency: P.lastCur, amount: '', rate: S.settings.rate, trades: null, note: '', link: '', imageIds: [], discipline: 0, moods: [] };
+    const e = entry || { date: date || today(), accountId: defaultAcc(), currency: 'USD', amount: '', rate: S.settings.rate, trades: null, note: '', link: '', imageIds: [], discipline: 0, moods: [] };
     openModal(`
       <h2>${entry ? 'แก้ไข' : 'บันทึก'}กำไร/ขาดทุนรายวัน</h2>
       <form id="pnlForm" data-id="${entry ? esc(entry.id) : ''}" novalidate>
@@ -1222,9 +1226,9 @@
         </div>
         ${accField(e.accountId)}
         ${seg('side', [['win', 'กำไร', 'g'], ['loss', 'ขาดทุน', 'r']], e.amount < 0 ? 'loss' : 'win')}
-        ${seg('currency', [['USD', '$ USD'], ['THB', '฿ THB']], e.currency)}
+        <input type="hidden" name="currency" value="${e.currency === 'THB' ? 'THB' : 'USD'}">
         <label>จำนวนเงิน<input type="number" name="amount" inputmode="decimal" step="any" min="0" value="${e.amount === '' ? '' : Math.abs(e.amount)}" placeholder="0.00"></label>
-        <label>อัตราแลกเปลี่ยน (1 USD = ? บาท)<input type="number" name="rate" inputmode="decimal" step="any" min="0" value="${e.rate || S.settings.rate}"></label>
+        <input type="hidden" name="rate" value="${e.rate || S.settings.rate}">
         <label>จำนวนออเดอร์ <small class="muted">(ไม่บังคับ)</small><input type="number" name="trades" inputmode="numeric" min="0" step="1" value="${e.trades ?? ''}"></label>
         <div class="lbl">ทำตามแผนแค่ไหน <small class="muted">(ไม่บังคับ)</small></div>
         <div class="stars" id="stars">${[1, 2, 3, 4, 5].map(i => `<button type="button" class="${i <= e.discipline ? 'on' : ''}" data-act="star" data-v="${i}">★</button>`).join('')}
@@ -1240,7 +1244,7 @@
   }
 
   // ยอดพอร์ตปัจจุบัน (ตามบัญชีที่เลือกดู) ในสกุลที่ต้องการ
-  const balanceIn = cur => sum(S.cash.filter(inAcc).map(c => cashVal(c, cur))) + sum(S.pnl.filter(inAcc).map(p => val(p, cur)));
+  const balanceIn = () => sum(S.cash.filter(portCash).map(cashVal)) + sum(S.pnl.filter(portPnl).map(val)); // ยอดพอร์ต USD
   const lotInputs = () => `
     <div class="row2">
       <label>ยอดพอร์ต ($)<input type="number" id="lcBal" inputmode="decimal" step="any" min="0" value="${Math.max(0, round2(balanceIn('USD'))) || ''}"></label>
@@ -1295,7 +1299,7 @@
   function openTradeForm(entry, date, preset = {}) {
     const e = entry || {
       date: date || today(), accountId: defaultAcc(), symbol: '', side: 'buy', setups: [], entry: null, sl: null, tp: null, exit: null, lot: null,
-      result: null, pnl: null, commission: null, swap: null, currency: P.lastTradeCur, rate: S.settings.rate, note: '', link: '', imageIds: [],
+      result: null, pnl: null, commission: null, swap: null, currency: 'USD', rate: S.settings.rate, note: '', link: '', imageIds: [],
       ...preset,
     };
     const syms = symbolsByUse();
@@ -1335,7 +1339,7 @@
         ${seg('pside', [['win', 'กำไร', 'g'], ['loss', 'ขาดทุน', 'r']], e.pnl < 0 ? 'loss' : 'win')}
         <div class="row2">
           <label>จำนวนเงิน<input type="number" name="amount" inputmode="decimal" step="any" min="0" value="${e.pnl == null ? '' : Math.abs(e.pnl)}" placeholder="0.00"></label>
-          <label>สกุลเงิน<select name="currency"><option value="USD" ${e.currency === 'USD' ? 'selected' : ''}>$ USD</option><option value="THB" ${e.currency === 'THB' ? 'selected' : ''}>฿ THB</option></select></label>
+          <input type="hidden" name="currency" value="${e.currency === 'THB' ? 'THB' : 'USD'}">
         </div>
         <div class="row2">
           <label>ค่าคอม <small class="muted">(ถูกหัก)</small><input type="number" name="commission" inputmode="decimal" step="any" min="0" value="${nv(e.commission)}" placeholder="0.00"></label>
@@ -1381,16 +1385,16 @@
   }
 
   function openCashForm(entry) {
-    const e = entry || { date: today(), accountId: defaultAcc(), type: 'deposit', currency: P.lastCashCur, amount: '', rate: S.settings.rate, note: '' };
+    const e = entry || { date: today(), accountId: defaultAcc(), type: 'deposit', currency: cashView, amount: '', rate: S.settings.rate, note: '' };
     openModal(`
       <h2>${entry ? 'แก้ไข' : 'บันทึก'}ฝาก/ถอน</h2>
       <form id="cashForm" data-id="${entry ? esc(entry.id) : ''}" novalidate>
         <label>วันที่<input type="date" name="date" value="${esc(e.date)}" required></label>
         ${accField(e.accountId)}
         ${seg('type', [['deposit', 'ฝากเงิน', 'g'], ['withdraw', 'ถอนเงิน', 'r']], e.type)}
-        ${seg('currency', [['THB', '฿ THB'], ['USD', '$ USD']], e.currency)}
+        ${seg('currency', [['USD', '💵 USD (พอร์ต MT5)'], ['THB', '🏦 เงินบาท (โอนจริง)']], e.currency)}
         <label>จำนวนเงิน<input type="number" name="amount" inputmode="decimal" step="any" min="0" value="${e.amount}" placeholder="0.00"></label>
-        <label>อัตราแลกเปลี่ยน (1 USD = ? บาท)<input type="number" name="rate" inputmode="decimal" step="any" min="0" value="${e.rate || S.settings.rate}"></label>
+        <input type="hidden" name="rate" value="${e.rate || S.settings.rate}">
         <label>หมายเหตุ<input type="text" name="note" maxlength="300" value="${esc(e.note)}" placeholder="เช่น โอนผ่านธนาคาร"></label>
         ${formActions(entry ? 'del-cash' : '')}
       </form>`);
@@ -1554,7 +1558,6 @@
       await store.put('pnl', rec);
       await removeImages(removed);
       upsert(S.pnl, rec);
-      if (P.lastCur !== rec.currency) { P.lastCur = rec.currency; savePrefs(); }
     });
     if (!ok) return;
     finish('บันทึกแล้ว ✓');
@@ -1597,7 +1600,6 @@
       await store.put('trades', rec);
       await removeImages(removed);
       upsert(S.trades, rec);
-      if (P.lastTradeCur !== rec.currency) { P.lastTradeCur = rec.currency; savePrefs(); }
     });
     if (ok) finish('บันทึกออเดอร์แล้ว ✓');
   }
@@ -1616,7 +1618,7 @@
     const ok = await runBusy(form.querySelector('[type=submit]'), 'กำลังบันทึก...', async () => {
       await store.put('cash', rec);
       upsert(S.cash, rec);
-      if (P.lastCashCur !== rec.currency) { P.lastCashCur = rec.currency; savePrefs(); }
+      cashView = rec.currency; // กลับไปที่ส่วนเดียวกับรายการที่เพิ่งบันทึก
     });
     if (ok) finish('บันทึกแล้ว ✓');
   }
@@ -1687,21 +1689,21 @@
 
   async function drawSummary(mk) {
     try { await Promise.race([document.fonts.load('700 40px "Noto Sans Thai"'), new Promise(r => setTimeout(r, 1500))]); } catch { /* ignore */ }
-    const cur = P.cur, F = (w, s) => `${w} ${s}px "Noto Sans Thai", sans-serif`;
+    const cur = 'USD', F = (w, s) => `${w} ${s}px "Noto Sans Thai", sans-serif`;
     const W = 1080, H = 1350, cv = document.createElement('canvas');
     cv.width = W; cv.height = H;
     const x = cv.getContext('2d');
     const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#12304d'); g.addColorStop(0.55, '#0b1220'); g.addColorStop(1, '#0b1220');
     x.fillStyle = g; x.fillRect(0, 0, W, H);
 
-    const pnl = S.pnl.filter(p => inAcc(p) && p.date.startsWith(mk));
+    const pnl = S.pnl.filter(p => portPnl(p) && p.date.startsWith(mk));
     const byDay = {};
     pnl.forEach(p => { byDay[p.date] = (byDay[p.date] || 0) + val(p); });
     const days = Object.values(byDay).map(round2);
     const tot = sum(days), w = days.filter(v => v > 0).length, l = days.filter(v => v < 0).length;
     const best = days.length ? Math.max(...days) : 0, worst = days.length ? Math.min(...days) : 0;
     const before = `${mk}-01`;
-    const startBal = sum(S.cash.filter(c => inAcc(c) && c.date < before).map(c => cashVal(c))) + sum(S.pnl.filter(p => inAcc(p) && p.date < before).map(p => val(p)));
+    const startBal = sum(S.cash.filter(c => portCash(c) && c.date < before).map(c => cashVal(c))) + sum(S.pnl.filter(p => portPnl(p) && p.date < before).map(p => val(p)));
     const nTrades = S.trades.filter(t => inAcc(t) && t.date.startsWith(mk)).length;
     const color = v => (round2(v) > 0 ? '#22c55e' : round2(v) < 0 ? '#ef4444' : '#e6edf7');
 
@@ -1897,7 +1899,7 @@
       </form>`);
     // ติ๊กฝาก/ถอนให้อัตโนมัติ เฉพาะเมื่อบัญชียังไม่มีฝาก/ถอนที่ลงเอง (กันยอดซ้ำ)
     const f = $('#mt5Form');
-    f.elements.doCash.checked = !S.cash.some(c => c.accountId === f.elements.accountId.value && !c.id.startsWith('mt5c-'));
+    f.elements.doCash.checked = !S.cash.some(c => c.accountId === f.elements.accountId.value && isUSD(c) && !c.id.startsWith('mt5c-'));
     drawMt5Preview();
   }
 
@@ -1907,7 +1909,7 @@
     $('#mtTrades').textContent = `(ใหม่ ${b.trades.length}${b.dupTrades ? ` · มีอยู่แล้ว ${b.dupTrades}` : ''})`;
     $('#mtDaily').textContent = `(สร้าง ${b.daily.length} วัน${b.skippedDays.length ? ` · ข้าม ${b.skippedDays.length} วันที่บันทึกไว้แล้ว` : ''})`;
     $('#mtCash').textContent = `(ใหม่ ${b.cash.length}${b.dupCash ? ` · มีอยู่แล้ว ${b.dupCash}` : ''})`;
-    const manualCash = S.cash.some(c => c.accountId === acc && !c.id.startsWith('mt5c-'));
+    const manualCash = S.cash.some(c => c.accountId === acc && isUSD(c) && !c.id.startsWith('mt5c-'));
     $('#mt5Warn').innerHTML = manualCash && b.cash.length
       ? '<div class="alert warn small">⚠️ บัญชีนี้มีฝาก/ถอนที่ลงเองไว้แล้ว ถ้าติ๊ก "ฝาก/ถอน" ยอดอาจซ้ำ — แนะนำให้ไม่ติ๊ก หรือลบรายการที่ลงเองก่อน</div>' : '';
     const dSum = sum(b.daily.map(d => d.amount));
@@ -2156,7 +2158,6 @@
       case 'pin-remove': verifyPinThen('ใส่ PIN เพื่อปิดการล็อก', () => { localStorage.removeItem(PIN_KEY); render(); toast('ปิด PIN แล้ว'); }); break;
 
       // --- navigation ---
-      case 'cur': P.cur = t.dataset.v; savePrefs(); render(); break;
       case 'cal-prev': calMonth = shiftMonth(calMonth, -1); render(); break;
       case 'cal-next': calMonth = shiftMonth(calMonth, 1); render(); break;
       case 'list-prev': listMonth = shiftMonth(listMonth, -1); renderPnlBody(); break;
@@ -2270,29 +2271,26 @@
       }
       case 'logout': if (await confirmBox('ออกจากระบบ?', 'ออกจากระบบ')) store.signOut(); break;
       case 'reload': location.reload(); break;
-      case 'fetch-rate':
-        await runBusy(t, 'กำลังดึง...', async () => {
-          const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 8000);
-          const j = await (await fetch('https://open.er-api.com/v6/latest/USD', { signal: ctl.signal })).json();
-          clearTimeout(tm);
-          const r = j && j.rates && +j.rates.THB;
-          if (!(r > 0)) throw new Error('ไม่พบเรท');
-          $('#rateInput').value = r.toFixed(2);
-          toast('ดึงเรทแล้ว กดบันทึกเพื่อใช้ค่านี้');
+      case 'del-thb-pnl': {
+        const list = legacyThbPnl();
+        if (!list.length) break;
+        if (!(await confirmBox(`ลบกำไร/ขาดทุนที่ลงเป็นเงินบาท ${list.length} รายการ (รวมรูปที่แนบ)? กู้คืนไม่ได้ ยกเว้นมีไฟล์สำรอง`, 'ลบทิ้ง'))) break;
+        const ok = await runBusy(t, 'กำลังลบ...', async () => {
+          for (const p of list) { await removeImages(p.imageIds); await store.remove('pnl', p.id); }
+          const ids = new Set(list.map(p => p.id));
+          S.pnl = S.pnl.filter(p => !ids.has(p.id));
         });
+        if (ok) { render(); toast(`ลบแล้ว ${list.length} รายการ ✓`); }
         break;
-      case 'save-rate': {
-        const r = posNum($('#rateInput').value);
-        if (!r) return toast('เรทไม่ถูกต้อง');
-        S.settings.rate = r; saveSettings(); toast('บันทึกเรทแล้ว ✓'); break;
       }
+      case 'cash-view': cashView = t.dataset.v === 'THB' ? 'THB' : 'USD'; render(); break;
       case 'save-risk': {
         const lv = $('#lossVal').value.trim(), tv = $('#tgtVal').value.trim();
         const lossV = lv === '' ? 0 : +lv, tgtV = tv === '' ? 0 : +tv;
         if (!(lossV >= 0) || !(tgtV >= 0)) return toast('ตัวเลขไม่ถูกต้อง');
         if ($('#lossUnit').value === 'PCT' && lossV > 100) return toast('เปอร์เซ็นต์ต้องไม่เกิน 100');
         S.settings.lossLimit = { value: lossV, unit: $('#lossUnit').value };
-        S.settings.target = { value: tgtV, cur: cur2($('#tgtCur').value) };
+        S.settings.target = { value: tgtV, cur: 'USD' };
         saveSettings(); toast('บันทึกแล้ว ✓'); break;
       }
       case 'add-setup': {
@@ -2405,6 +2403,8 @@
   function showApp() { if (pinCfg()) lockApp(); show('app'); }
 
   async function ensureAccount() {
+    // ค่าตั้งค่าที่ถูกแปลงรูปแบบตอนโหลด (เช่น ลิมิตเงินบาท → USD) ให้บันทึกกลับครั้งเดียว
+    if (applyMeta.dirty) { applyMeta.dirty = false; saveSettings(); }
     if (S.accounts.length) return;
     const a = { id: 'main', name: 'บัญชีหลัก', broker: '', createdAt: Date.now() };
     await store.put('accounts', a);

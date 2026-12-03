@@ -363,6 +363,14 @@ details.calc[open] summary { margin-bottom: 10px; }
 .rv-info .item-meta .chip { padding: 0 8px; font-size: 11px; }
 .rv-info .btn { margin-top: 8px; }
 
+/* ===== v2.4: USD portfolio + THB wallet ===== */
+.stats.three, .grid2.three { grid-template-columns: repeat(3, 1fr); }
+.grid2.three .tile .num { font-size: 15px; }
+.cash-tabs { margin-bottom: 12px; }
+.cash-tabs button { font-size: 14px !important; }
+.cash-hint { margin: -4px 4px 10px; }
+.thb-card { border-color: #3b2f5c; background: linear-gradient(135deg, #1c1733, #131c2e 70%); }
+
 .loading { display: flex; align-items: center; justify-content: center; height: 80vh; color: var(--muted); }
 .login { display: flex; align-items: center; justify-content: center; min-height: 90vh; padding: 20px; }
 .login-box { max-width: 360px; text-align: center; }

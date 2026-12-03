@@ -1207,7 +1207,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.6</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.7</p>`;
   }
 
   // =====================================================================

@@ -55,7 +55,8 @@ h3 small { font-weight: 400; color: var(--muted); }
 
 .banner { margin: 10px 14px 0; padding: 8px 12px; border-radius: 10px; background: #2a2410; color: #fcd34d; font-size: 13px; }
 
-main { max-width: 760px; margin: 0 auto; padding: 12px 14px; }
+/* เว้นท้ายหน้า 90px ให้เลื่อนรายการสุดท้าย/ปุ่มแบ่งหน้าขึ้นมาพ้นปุ่ม + ได้ */
+main { max-width: 760px; margin: 0 auto; padding: 12px 14px 90px; }
 
 /* cards */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }

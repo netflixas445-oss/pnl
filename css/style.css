@@ -329,8 +329,16 @@ input[type=date], input[type=time] { color-scheme: dark; }
 .inline.wrap { flex-wrap: wrap; }
 .inline.wrap input { flex: 1; min-width: 90px; width: auto; }
 .inline-pm { display: flex; gap: 6px; align-items: stretch; margin-top: 4px; }
-.inline-pm input { margin-top: 0 !important; flex: 1; min-width: 0; }
-.inline-pm select { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; font-size: 16px; }
+.inline-pm input { margin-top: 0 !important; flex: 1 1 auto; min-width: 60px; }
+/* ปุ่มเลือก %/$ กว้างเท่าที่จำเป็น (กฎ form select ทั่วไปตั้ง width:100% ไว้ ทำให้ช่องตัวเลขแคบจนมองไม่เห็น) */
+.inline-pm select { flex: 0 0 auto; width: auto !important; margin-top: 0 !important; display: inline-block !important;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; font-size: 16px; }
+.inline-pm .btn { flex: 0 0 auto; }
+
+/* แบ่งหน้า */
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 12px; font-size: 13px; }
+.pager span { text-align: center; }
+.pager .btn:disabled { opacity: .35; }
 .net-info { margin: -4px 0 12px; }
 details.calc { border: 1px dashed var(--line); border-radius: 12px; padding: 8px 10px; margin: -4px 0 12px; }
 details.calc summary { cursor: pointer; color: var(--accent); font-size: 14px; }

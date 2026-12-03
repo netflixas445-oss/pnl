@@ -341,6 +341,10 @@ input[type=date], input[type=time] { color-scheme: dark; }
 .ai-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .ai-btns .btn { font-size: 13px; padding: 10px 6px; }
 @media (max-width: 380px) { .ai-btns { grid-template-columns: 1fr; } }
+.ai-btns.two { grid-template-columns: 1fr 1fr; }
+.ai-btns.two .btn { font-size: 14px; padding: 12px 6px; }
+.ai-test { margin: 12px 0 4px; }
+.kind-test { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: rgba(251, 191, 36, .15); color: #fcd34d; }
 .ai-img-btn { width: 100%; margin-top: 10px; }
 .full-sel { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 16px; margin-bottom: 6px; }
 .ai-out { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 10px 0; min-height: 80px; line-height: 1.65; font-size: 15px; }

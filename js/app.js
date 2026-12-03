@@ -99,6 +99,7 @@
       setups: Array.isArray(r.setups) ? [...new Set(r.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean))].slice(0, 10) : [],
       entry: optNum(r.entry), sl: optNum(r.sl), tp: optNum(r.tp), exit: optNum(r.exit), lot: optNum(r.lot),
       result: RESULT_LABEL[r.result] ? r.result : null,
+      kind: r.kind === 'real' || r.kind === 'test' ? r.kind : (isId(r.mt5Id) ? 'real' : 'test'), // ✅ จริง / 🧪 ทดสอบ
       pnl: optNum(r.pnl), currency: cur2(r.currency), rate: posNum(r.rate),
       commission: optNum(r.commission), swap: optNum(r.swap),
       note: String(r.note || ''), link: safeUrl(r.link), imageIds: ids(r.imageIds),
@@ -145,13 +146,15 @@
   // ค่าที่แยกตามเครื่อง (สกุลเงินที่แสดง, บัญชีที่เลือก, ค่าล่าสุดในฟอร์ม)
   const PREF_KEY = 'ma3-prefs';
   const hadPrefs = (() => { try { return !!localStorage.getItem(PREF_KEY); } catch { return false; } })();
-  const P = { cur: 'THB', account: 'all', lastCur: 'USD', lastCashCur: 'THB', lastTradeCur: 'USD', riskVal: 1, riskMode: 'pct' };
+  const P = { cur: 'THB', account: 'all', lastCur: 'USD', lastCashCur: 'THB', lastTradeCur: 'USD', riskVal: 1, riskMode: 'pct', tradeKind: 'all', aiTest: false };
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY)) || {};
     for (const k of ['cur', 'lastCur', 'lastCashCur', 'lastTradeCur']) if (p[k] === 'USD' || p[k] === 'THB') P[k] = p[k];
     if (isId(p.account)) P.account = p.account;
     if (posNum(p.riskVal)) P.riskVal = +p.riskVal;
     if (p.riskMode === 'usd' || p.riskMode === 'pct') P.riskMode = p.riskMode;
+    if (['all', 'real', 'test'].includes(p.tradeKind)) P.tradeKind = p.tradeKind;
+    P.aiTest = p.aiTest === true;
   } catch { /* ignore */ }
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(P)); } catch { /* ignore */ } };
 
@@ -547,9 +550,9 @@
     tradeCharts.forEach(c => c.destroy()); tradeCharts = [];
     renderHeader();
     $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-    $('#fab').classList.toggle('hidden', tab === 'settings');
+    $('#fab').classList.toggle('hidden', tab === 'settings' || tab === 'ai');
     try {
-      ({ dashboard: renderDashboard, pnl: renderPnl, trades: renderTrades, cash: renderCash, settings: renderSettings })[tab]();
+      ({ dashboard: renderDashboard, pnl: renderPnl, trades: renderTrades, cash: renderCash, ai: renderAi, settings: renderSettings })[tab]();
     } catch (e) {
       console.error(e);
       $('#view').innerHTML = `<div class="card">เกิดข้อผิดพลาดในการแสดงผล: ${esc(errMsg(e))}</div>`;
@@ -629,16 +632,6 @@
           ${statRow('สุทธิที่ลงไป', `<span class="${c.thb.net > 0 ? '' : 'pos'}">${fmtMoney(c.thb.net, 'THB')}</span>`)}
         </div>
       </section>` : ''}
-
-      <section class="card ai-card">
-        <div class="card-h"><h3>🤖 AI โค้ช</h3><small class="muted">${aiCfg().key ? esc(AI_MODELS[aiCfg().model].short) : 'ยังไม่ได้ใส่ API Key'}</small></div>
-        <div class="ai-btns">
-          <button class="btn" data-act="ai-day" data-date="${today()}">📝 สรุปวันนี้</button>
-          <button class="btn" data-act="ai-range-open">📊 รีวิวช่วงเวลา</button>
-          <button class="btn" data-act="ai-reports">📚 รายงานที่เคยทำ</button>
-        </div>
-        ${aiCfg().key ? '' : '<p class="muted small hint-line">ใส่ Claude API Key ได้ที่ <a href="#" data-tab="settings">ตั้งค่า</a> (เก็บไว้ในเครื่องนี้เท่านั้น)</p>'}
-      </section>
 
       <section class="card">
         <h3>ความเสี่ยง & เป้าหมาย</h3>
@@ -831,7 +824,7 @@
   }
   // ---------- แบ่งหน้า (20 รายการต่อหน้า) ----------
   const PAGE_SIZE = 20;
-  const pages = { pnl: 1, trades: 1, cash: 1 };
+  const pages = { pnl: 1, trades: 1, cash: 1, ai: 1 };
   const resetPages = () => { pages.pnl = 1; pages.trades = 1; pages.cash = 1; };
   // เรียงใหม่สุดก่อน (วันที่ล่าสุดอยู่บน) และในวันเดียวกันเรียงตามเวลา
   const byDateDesc = (a, b) => (a.date === b.date ? byTime(a, b) : a.date < b.date ? 1 : -1);
@@ -886,6 +879,7 @@
       <div class="tbody">
         <div class="trade-top">
           <b>${esc(t.symbol)}</b><span class="side ${t.side}">${t.side.toUpperCase()}</span>
+          ${t.kind === 'test' ? '<span class="kind-test">🧪 ทดสอบ</span>' : ''}
           ${t.result ? `<span class="res ${t.result}">${RESULT_LABEL[t.result]}</span>` : ''}
           <span class="grow"></span>
           ${t.pnl != null ? `<b class="${cls(tradeNet(t))}">${fmtMoney(tradeNet(t), t.currency, true)}</b>` : ''}
@@ -935,6 +929,7 @@
         <select id="tfSetup"><option value="">ทุก Setup</option>${setups.map(s => `<option value="${esc(s)}" ${s === tradeSetup ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
         <select id="tfSym"><option value="">ทุกคู่</option>${syms.map(s => `<option value="${esc(s)}" ${s === tradeSym ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
         <select id="tfSess"><option value="">ทุก Session</option>${SESSIONS.map(([k, l]) => `<option value="${k}" ${k === tradeSess ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <select id="tfKind">${[['all', 'ทุกประเภท'], ['real', '✅ จริง'], ['test', '🧪 ทดสอบ']].map(([k, l]) => `<option value="${k}" ${k === P.tradeKind ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <select id="tfOut"><option value="">ผลทั้งหมด</option>${[['win', '✅ ชนะ'], ['loss', '❌ แพ้'], ['be', '➖ เสมอ']].map(([k, l]) => `<option value="${k}" ${k === tradeOut ? 'selected' : ''}>${l}</option>`).join('')}</select>
       </div>
       <div id="tlist"></div>`;
@@ -950,7 +945,8 @@
       && (!tradeSetup || t.setups.includes(tradeSetup))
       && (!tradeSym || t.symbol === tradeSym)
       && (!tradeSess || sessionOf(t.time) === tradeSess)
-      && (!tradeOut || tradeOutcome(t) === OUT[tradeOut]));
+      && (!tradeOut || tradeOutcome(t) === OUT[tradeOut])
+      && (P.tradeKind === 'all' || t.kind === P.tradeKind));
   }
 
   function drawHourChart(list) {
@@ -1246,7 +1242,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.8</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.9</p>`;
   }
 
   // =====================================================================
@@ -1372,7 +1368,7 @@
   function openTradeForm(entry, date, preset = {}) {
     const e = entry || {
       date: date || today(), accountId: defaultAcc(), symbol: '', side: 'buy', setups: [], entry: null, sl: null, tp: null, exit: null, lot: null,
-      result: null, pnl: null, commission: null, swap: null, currency: 'USD', rate: S.settings.rate, note: '', link: '', imageIds: [],
+      result: null, pnl: null, commission: null, swap: null, kind: 'test', currency: 'USD', rate: S.settings.rate, note: '', link: '', imageIds: [],
       ...preset,
     };
     const syms = symbolsByUse();
@@ -1389,6 +1385,7 @@
         <datalist id="symList">${syms.map(s => `<option value="${esc(s)}">`).join('')}</datalist>
         <div class="chips quick">${syms.slice(0, 6).map(s => `<button type="button" class="chip" data-act="pick-sym" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div>
         ${accField(e.accountId)}
+        ${seg('kind', [['real', '✅ เทรดจริง'], ['test', '🧪 ทดสอบ (ไม่ได้เทรดจริง)']], e.kind || 'test')}
         ${seg('side', [['buy', '▲ BUY', 'g'], ['sell', '▼ SELL', 'r']], e.side)}
         <div class="lbl">Setup <small class="muted">(เลือกได้หลายอัน · แก้รายการได้ในตั้งค่า)</small></div>
         ${setupList.length ? chipSelect('setupChips', setupList.map(s => [s, s]), e.setups) : '<p class="muted small">ยังไม่มี Setup — เพิ่มได้ในหน้าตั้งค่า</p>'}
@@ -1665,7 +1662,7 @@
     const rec = cleanTrade({
       id: id || uid(), ...c, symbol, side: fd.get('side'), ...nums,
       setups: $$('#setupChips .chip.on', form).map(b => b.dataset.v),
-      result: fd.get('result') || null, pnl,
+      result: fd.get('result') || null, pnl, kind: fd.get('kind') === 'real' ? 'real' : 'test',
       note: String(fd.get('note') || '').trim(), link, imageIds: imgs.map(i => i.id),
       mt5Id: old ? old.mt5Id : undefined, // เก็บเลข Position จาก MT5 ไว้ (กันนำเข้าซ้ำ)
       createdAt: old ? old.createdAt : Date.now(), updatedAt: Date.now(),
@@ -1925,7 +1922,7 @@
         symbol: normSym(p.symbol), side: p.type,
         entry: p.entry, sl: p.sl || null, tp: p.tp || null, exit: p.exit, lot: p.lot, result,
         pnl: round2(p.profit * k), commission: p.commission ? round2(-p.commission * k) : null, swap: p.swap ? round2(p.swap * k) : null,
-        currency: 'USD', rate: S.settings.rate, note: '', link: '', imageIds: [], setups: [], createdAt: base + i, updatedAt: base + i,
+        kind: 'real', currency: 'USD', rate: S.settings.rate, note: '', link: '', imageIds: [], setups: [], createdAt: base + i, updatedAt: base + i,
       });
       if (!rec) return;
       touched.add(c.date);
@@ -2113,7 +2110,9 @@
 - โฟกัส: วินัย การทำตามแผน ขนาด Lot/ความเสี่ยง จังหวะเวลา (Session/ชั่วโมง) การเทรดเอาคืนหลังแพ้ การเทรดถี่เกินไป Setup ที่ได้ผล/ไม่ได้ผล
 - ไม่ทำนายราคา ไม่บอกให้ซื้อหรือขาย ไม่ให้คำแนะนำการลงทุน
 - ตรงไปตรงมาแต่ให้กำลังใจ เหมือนโค้ชที่หวังดี
-- ตอบเป็นภาษาไทย ใช้ Markdown แบบง่าย: หัวข้อ ##, รายการ -, ตัวหนา ** — ห้ามใช้ตาราง`;
+- ตอบเป็นภาษาไทย ใช้ Markdown แบบง่าย: หัวข้อ ##, รายการ -, ตัวหนา ** — ห้ามใช้ตาราง
+- กระชับ: สรุปรายวันไม่เกินประมาณ 600 คำ รีวิวช่วงเวลาไม่เกินประมาณ 1,000 คำ เลือกเฉพาะประเด็นที่สำคัญที่สุด
+- ออเดอร์ "ทดสอบ" คือแผนที่เขาลองเข้าบนกระดาษ ไม่ได้เทรดจริง ห้ามนับรวมกับผลจริง ให้ใช้เพื่อเทียบว่าแผนกับการเทรดจริงต่างกันอย่างไรเท่านั้น`;
 
   // ---------- เตรียมข้อมูลส่งให้ AI (กระชับ อ่านง่าย) ----------
   const n2 = v => (v == null ? '-' : String(round2(v)));
@@ -2153,17 +2152,24 @@
       L.value > 0 ? `ลิมิตขาดทุนต่อวันที่ตั้งไว้: ${L.unit === 'PCT' ? L.value + '% ของพอร์ต' : L.value + ' USD'}` : 'ยังไม่ได้ตั้งลิมิตขาดทุนต่อวัน',
       T.value > 0 ? `เป้ากำไรต่อเดือน: ${T.value} USD` : ''].filter(Boolean).join(' | ');
   }
-  const tradesOn = d => S.trades.filter(t => inAcc(t) && isUSD(t) && t.date === d).sort(byTime);
-  const tradesIn = (a, b) => S.trades.filter(t => inAcc(t) && isUSD(t) && t.date >= a && t.date <= b).sort(byDateDesc).reverse();
+  // AI ใช้เฉพาะออเดอร์จริงเป็นหลัก · ออเดอร์ทดสอบส่งแยกหัวข้อเมื่อผู้ใช้เลือก "รวมออเดอร์ทดสอบ"
+  const aiTrades = pred => S.trades.filter(t => inAcc(t) && isUSD(t) && pred(t));
+  const tradesOn = (d, kind = 'real') => aiTrades(t => t.kind === kind && t.date === d).sort(byTime);
+  const tradesIn = (a, b, kind = 'real') => aiTrades(t => t.kind === kind && t.date >= a && t.date <= b).sort(byDateDesc).reverse();
+  const testSection = list => (P.aiTest && list.length ? `
+
+## ออเดอร์ 🧪 ทดสอบ (ไม่ได้เทรดจริง — แผนที่ลองเข้า ห้ามนับรวมกับผลจริง)
+${tradeStats(list)}
+${list.slice(0, 120).map(tradeLine).join('\n')}` : '');
   const pnlIn = (a, b) => S.pnl.filter(p => portPnl(p) && p.date >= a && p.date <= b).sort(byDateDesc).reverse();
   const addDays = (d, n) => { const [y, m, dd] = d.split('-').map(Number); return dstr(new Date(y, m - 1, dd + n)); };
 
   function buildDayPrompt(d) {
-    const trades = tradesOn(d), pnl = pnlIn(d, d);
+    const trades = tradesOn(d), pnl = pnlIn(d, d), tests = P.aiTest ? tradesOn(d, 'test') : [];
     const prev = Object.entries(S.pnl.filter(p => portPnl(p) && p.date < d).reduce((m, p) => { m[p.date] = (m[p.date] || 0) + p.amount; return m; }, {}))
       .sort().slice(-7).map(([k, v]) => `${k}: ${v >= 0 ? '+' : ''}${round2(v)}`);
     return `## งาน: สรุปการเทรดวัน ${fmtDate(d)} (${d})
-ขอโครงคำตอบ: ## ภาพรวมวันนี้ / ## สิ่งที่ทำได้ดี / ## จุดที่ต้องระวัง / ## 3 ข้อสำหรับพรุ่งนี้ (สั้น ทำได้จริง)
+ขอโครงคำตอบ: ## ภาพรวมวันนี้ / ## สิ่งที่ทำได้ดี / ## จุดที่ต้องระวัง${tests.length ? ' / ## เทียบแผนทดสอบกับที่เทรดจริง' : ''} / ## 3 ข้อสำหรับพรุ่งนี้ (สั้น ทำได้จริง)
 ถ้ามีการเทรดถี่หลังแพ้ เทรดเกินลิมิต หรือไม่ตั้ง SL ให้ชี้ชัดๆ พร้อมเวลา
 
 ## ข้อมูลความเสี่ยง
@@ -2179,11 +2185,11 @@ ${trades.length ? tradeStats(trades) : 'ไม่มีออเดอร์'}
 ${trades.length ? trades.map(tradeLine).join('\n') : '-'}
 
 ## ผล 7 วันเทรดก่อนหน้า (เพื่อดูแนวโน้ม)
-${prev.join('\n') || '-'}`;
+${prev.join('\n') || '-'}${testSection(tests)}`;
   }
 
   function buildRangePrompt(a, b) {
-    const trades = tradesIn(a, b), pnl = pnlIn(a, b);
+    const trades = tradesIn(a, b), pnl = pnlIn(a, b), tests = P.aiTest ? tradesIn(a, b, 'test') : [];
     const days = Math.round((new Date(b) - new Date(a)) / DAY_MS) + 1;
     const pa = addDays(a, -days), pb = addDays(a, -1);
     const prevTrades = tradesIn(pa, pb), prevPnl = pnlIn(pa, pb);
@@ -2199,7 +2205,7 @@ ${prev.join('\n') || '-'}`;
     }
     const cashIn = S.cash.filter(c => portCash(c) && c.date >= a && c.date <= b);
     return `## งาน: รีวิวการเทรดช่วง ${fmtDate(a)} – ${fmtDate(b)} (${days} วัน)
-ขอโครงคำตอบ: ## สรุปช่วงนี้ / ## แพทเทิร์นที่เจอ (อ้างตัวเลข) / ## เทียบกับช่วงก่อนหน้า / ## จุดแข็ง / ## จุดอ่อนที่ควรแก้ / ## กฎที่แนะนำให้ลองใช้ (3–5 ข้อ วัดผลได้)
+ขอโครงคำตอบ: ## สรุปช่วงนี้ / ## แพทเทิร์นที่เจอ (อ้างตัวเลข) / ## เทียบกับช่วงก่อนหน้า / ## จุดแข็ง / ## จุดอ่อนที่ควรแก้${tests.length ? ' / ## เทียบแผนทดสอบกับที่เทรดจริง' : ''} / ## กฎที่แนะนำให้ลองใช้ (3–5 ข้อ วัดผลได้)
 ให้ความสำคัญกับแพทเทิร์นที่เกิดซ้ำ เช่น Session/ชั่วโมงที่แพ้บ่อย การเทรดถี่หลังแพ้ ความสัมพันธ์ระหว่างอารมณ์/วินัยกับผล
 
 ## ข้อมูลความเสี่ยง
@@ -2217,8 +2223,8 @@ ${trades.length ? tradeStats(trades) : 'ไม่มีออเดอร์'}
 รวมรายวัน ${round2(sum(prevPnl.map(p => p.amount)))} USD
 ${prevTrades.length ? tradeStats(prevTrades) : 'ไม่มีออเดอร์'}
 
-## รายการออเดอร์${detail.length < trades.length ? ` (คัดมา ${detail.length} จาก ${trades.length}: ที่มีบันทึก/Setup และที่ได้-เสียมากที่สุด)` : ''}
-${detail.map(tradeLine).join('\n') || '-'}`;
+## รายการออเดอร์จริง${detail.length < trades.length ? ` (คัดมา ${detail.length} จาก ${trades.length}: ที่มีบันทึก/Setup และที่ได้-เสียมากที่สุด)` : ''}
+${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   }
 
   async function buildImageContent(t) {
@@ -2257,36 +2263,46 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
   }
 
   let aiRunning = false;
-  async function runAi({ kind, title, content, effort, meta }) {
+  let aiCont = null; // ข้อมูลสำหรับปุ่ม "เขียนต่อ" เมื่อคำตอบยาวเกินเพดาน
+  const CONT_NOTE = '_(คำตอบยาวเกินกำหนด — กด "▶️ เขียนต่อ" เพื่อให้ AI เขียนส่วนที่เหลือ)_';
+  // cont = { rep, content, effort } → เขียนต่อจากรายงานเดิม (บันทึกทับรายงานเดิม รวมค่าใช้จ่าย)
+  async function runAi({ kind, title, content, effort, meta }, cont = null) {
     if (aiRunning) return toast('AI กำลังทำงานอยู่ รอสักครู่');
     const cfg = aiCfg();
-    if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); tab = 'settings'; render(); return; }
+    if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); closeModal(); tab = 'settings'; render(); return; }
+    const prior = cont ? cont.rep.text.replace(CONT_NOTE, '').trimEnd() : '';
     openModal(`
       <h2>🤖 ${esc(title)}</h2>
       <div class="muted small">${esc(AI_MODELS[cfg.model].short)} · ข้อความจะทยอยขึ้น ปิดหน้าต่างได้ รายงานจะถูกบันทึกไว้เมื่อเสร็จ</div>
-      <div class="ai-out md" id="aiOut"><div class="ai-wait">⏳ AI กำลังอ่านข้อมูลและวิเคราะห์... (ประมาณ 20–90 วินาที)</div></div>
+      <div class="ai-out md" id="aiOut">${prior ? mdToHtml(prior) : ''}<div class="ai-wait">⏳ AI กำลัง${cont ? 'เขียนต่อ' : 'อ่านข้อมูลและวิเคราะห์'}... (ประมาณ 20–90 วินาที)</div></div>
       <div class="muted small" id="aiMeta"></div>
-      <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ปิด</button></div>`);
+      <div class="actions" id="aiActions"><span class="grow"></span><button class="btn" data-act="close">ปิด</button></div>`);
     aiRunning = true;
     let A = null, text = '', lastDraw = 0;
+    const full = () => (prior ? `${prior}\n${text}` : text);
     const draw = (force = false) => {
       const el = $('#aiOut'); if (!el) return;
       const now = Date.now();
       if (!force && now - lastDraw < 150) return;
       lastDraw = now;
-      el.innerHTML = mdToHtml(text) || '<div class="ai-wait">⏳ AI กำลังวิเคราะห์...</div>';
+      el.innerHTML = mdToHtml(full()) || '<div class="ai-wait">⏳ AI กำลังวิเคราะห์...</div>';
     };
     try {
       const ai = await aiClient(); A = ai.Anthropic;
+      const messages = cont
+        ? [{ role: 'user', content: cont.content }, { role: 'assistant', content: prior },
+          { role: 'user', content: 'เขียนต่อจากจุดที่ค้างไว้ทันที ห้ามเขียนซ้ำส่วนที่เขียนไปแล้ว และสรุปให้จบ' }]
+        : [{ role: 'user', content }];
+      // max_tokens รวมการคิดของ AI ด้วย จึงตั้งเพดานสูง (จ่ายตามที่ใช้จริง ไม่ใช่ตามเพดาน)
       // ถ้าโมเดลหลักปฏิเสธ (ระบบความปลอดภัย) ให้ Anthropic ส่งต่อโมเดลสำรองอัตโนมัติ
       const stream = ai.client.beta.messages.stream({
         model: ai.model,
-        max_tokens: 16000,
+        max_tokens: 64000,
         betas: ['server-side-fallback-2026-07-01'],
         fallbacks: 'default',
         output_config: { effort },
         system: AI_SYSTEM,
-        messages: [{ role: 'user', content }],
+        messages,
       });
       for await (const ev of stream) {
         if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') { text += ev.delta.text; draw(); }
@@ -2294,35 +2310,46 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
       const msg = await stream.finalMessage();
       if (msg.stop_reason === 'refusal') throw new Error('AI ปฏิเสธการวิเคราะห์ครั้งนี้ ลองใหม่อีกครั้ง');
       text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('') || text;
-      if (msg.stop_reason === 'max_tokens') text += '\n\n_(คำตอบถูกตัดเพราะยาวเกินกำหนด)_';
-      draw(true);
+      const cut = msg.stop_reason === 'max_tokens';
       const cost = aiCost(msg.model, msg.usage || {});
+      const u = msg.usage || {};
+      const base = cont ? cont.rep : { id: uid(), kind, title, ...meta, inTok: 0, outTok: 0, cost: 0, createdAt: Date.now() };
       const rep = {
-        id: uid(), kind, title, ...meta, model: msg.model, text,
-        inTok: (msg.usage && msg.usage.input_tokens) || 0, outTok: (msg.usage && msg.usage.output_tokens) || 0,
-        cost: round2(cost * 1000) / 1000, createdAt: Date.now(),
+        ...base, model: msg.model, text: full() + (cut ? `\n\n${CONT_NOTE}` : ''),
+        inTok: base.inTok + (u.input_tokens || 0), outTok: base.outTok + (u.output_tokens || 0),
+        cost: round2((base.cost + cost) * 1000) / 1000,
       };
       await store.put('reports', rep);
       if (S.reportsLoaded) upsert(S.reports, rep);
+      aiCont = cut ? { rep, content: cont ? cont.content : content, effort, title } : null;
+      const el = $('#aiOut'); if (el) el.innerHTML = mdToHtml(rep.text);
       const m = $('#aiMeta');
-      if (m) m.innerHTML = `✓ บันทึกรายงานแล้ว · ${esc(msg.model)} · token เข้า ${rep.inTok.toLocaleString()} / ออก ${rep.outTok.toLocaleString()} · ค่าใช้จ่ายประมาณ <b>$${cost.toFixed(3)}</b> (~฿${(cost * (S.settings.rate || 36)).toFixed(2)})`;
-      if (!$('#aiOut')) toast('รายงาน AI เสร็จแล้ว ✓ ดูได้ที่ "รายงานที่เคยทำ"', 4000);
+      if (m) m.innerHTML = `✓ บันทึกรายงานแล้ว · ${esc(msg.model)} · ครั้งนี้ ~<b>$${cost.toFixed(3)}</b>${cont ? ` · รวมทั้งรายงาน ~$${rep.cost.toFixed(3)}` : ''} (~฿${(rep.cost * (S.settings.rate || 36)).toFixed(2)})`;
+      const acts = $('#aiActions');
+      if (acts && cut) acts.insertAdjacentHTML('afterbegin', '<button class="btn primary" data-act="ai-cont">▶️ เขียนต่อ</button>');
+      if (!el) toast('รายงาน AI เสร็จแล้ว ✓ ดูได้ที่แท็บ 🤖 AI', 4000);
+      if (tab === 'ai') drawAiList();
     } catch (err) {
       console.error(err);
       const msg = aiErrMsg(err, A);
       const el = $('#aiOut');
-      if (el) el.innerHTML = `${text ? mdToHtml(text) : ''}<div class="alert danger">⚠️ ${esc(msg)}</div>`;
+      if (el) el.innerHTML = `${full() ? mdToHtml(full()) : ''}<div class="alert danger">⚠️ ${esc(msg)}</div>`;
       else toast('AI: ' + msg, 5000);
     } finally { aiRunning = false; }
   }
+  function aiContinue() {
+    if (!aiCont) return toast('ไม่มีรายงานที่ต้องเขียนต่อ');
+    const c = aiCont;
+    runAi({ title: c.title, effort: c.effort }, { rep: c.rep, content: c.content, effort: c.effort });
+  }
 
   function aiDay(d) {
-    if (!tradesOn(d).length && !pnlIn(d, d).length) return toast('วันนี้ยังไม่มีข้อมูลให้วิเคราะห์');
+    if (!tradesOn(d).length && !pnlIn(d, d).length && !(P.aiTest && tradesOn(d, 'test').length)) return toast('วันนี้ยังไม่มีข้อมูลให้วิเคราะห์');
     runAi({ kind: 'day', title: `สรุปวัน ${fmtDate(d)}`, content: buildDayPrompt(d), effort: 'medium', meta: { date: d } });
   }
   function aiRange(a, b) {
     if (!DATE_RE.test(a) || !DATE_RE.test(b) || a > b) return toast('ช่วงวันที่ไม่ถูกต้อง');
-    if (!tradesIn(a, b).length && !pnlIn(a, b).length) return toast('ช่วงนี้ยังไม่มีข้อมูลให้วิเคราะห์');
+    if (!tradesIn(a, b).length && !pnlIn(a, b).length && !(P.aiTest && tradesIn(a, b, 'test').length)) return toast('ช่วงนี้ยังไม่มีข้อมูลให้วิเคราะห์');
     runAi({ kind: 'range', title: `รีวิว ${fmtShort(a)} – ${fmtShort(b)}`, content: buildRangePrompt(a, b), effort: 'high', meta: { from: a, to: b } });
   }
   async function aiImage(id) {
@@ -2355,9 +2382,11 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
     const f = $('#aiRangeForm'), el = $('#aiRangeInfo'); if (!f || !el) return;
     const a = f.elements.from.value, b = f.elements.to.value;
     if (!DATE_RE.test(a) || !DATE_RE.test(b) || a > b) { el.innerHTML = '<span class="neg">ช่วงวันที่ไม่ถูกต้อง</span>'; return; }
-    const n = tradesIn(a, b).length, d = new Set(pnlIn(a, b).map(p => p.date)).size;
+    const n = tradesIn(a, b).length, nt = tradesIn(a, b, 'test').length, d = new Set(pnlIn(a, b).map(p => p.date)).size;
     const model = aiCfg().model, est = model === 'claude-opus-5-5' ? [0.15, 0.4] : [0.08, 0.2];
-    el.innerHTML = `ข้อมูลในช่วงนี้: <b>${n}</b> ออเดอร์ · <b>${d}</b> วันเทรด<br><span class="muted">ค่าใช้จ่ายโดยประมาณ $${est[0]}–$${est[1]} (${AI_MODELS[model].short}) · ระบบจะเปรียบเทียบกับช่วงก่อนหน้าที่ยาวเท่ากันให้ด้วย</span>`;
+    el.innerHTML = `ข้อมูลในช่วงนี้: <b>${n}</b> ออเดอร์จริง · <b>${d}</b> วันเทรด
+      ${nt ? `· 🧪 ทดสอบ ${nt} ออเดอร์ ${P.aiTest ? '<b>(รวมในการวิเคราะห์ แยกหัวข้อ)</b>' : '(ไม่รวม — เปิดได้ที่หน้า AI)'}` : ''}
+      <br><span class="muted">ค่าใช้จ่ายโดยประมาณ $${est[0]}–$${est[1]} (${AI_MODELS[model].short}) · ระบบจะเปรียบเทียบกับช่วงก่อนหน้าที่ยาวเท่ากันให้ด้วย</span>`;
   }
 
   async function ensureReports() {
@@ -2365,20 +2394,40 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
     S.reports = (await store.list('reports')).filter(r => r && isId(r.id) && typeof r.text === 'string');
     S.reportsLoaded = true;
   }
-  async function openReports() {
-    try { await ensureReports(); } catch (err) { return toast('โหลดรายงานไม่สำเร็จ: ' + errMsg(err)); }
+  // ---------- แท็บ 🤖 AI ----------
+  function renderAi() {
+    const cfg = aiCfg();
+    $('#view').innerHTML = `
+      <section class="card ai-card">
+        <div class="card-h"><h3>🤖 AI โค้ช</h3><small class="muted">${cfg.key ? esc(AI_MODELS[cfg.model].short) : 'ยังไม่ได้ใส่ API Key'}</small></div>
+        ${cfg.key ? '' : '<div class="alert warn small">ยังไม่ได้ใส่ Claude API Key — <a href="#" data-tab="settings">ไปที่ตั้งค่า</a> (เก็บไว้ในเครื่องนี้เท่านั้น)</div>'}
+        <div class="ai-btns two">
+          <button class="btn primary" data-act="ai-day" data-date="${today()}">📝 สรุปวันนี้</button>
+          <button class="btn" data-act="ai-range-open">📊 รีวิวช่วงเวลา</button>
+        </div>
+        <label class="check ai-test"><input type="checkbox" id="aiTest" ${P.aiTest ? 'checked' : ''}> รวมออเดอร์ 🧪 ทดสอบด้วย (แยกหัวข้อ ให้ AI เทียบแผนกับที่เทรดจริง)</label>
+        <p class="muted small">ปกติ AI วิเคราะห์เฉพาะออเดอร์ ✅ จริง · สรุปวันอื่นได้โดยกดวันในปฏิทิน · ให้ AI ดูรูปได้ในฟอร์มออเดอร์ที่แนบรูป</p>
+      </section>
+      <section class="card">
+        <div class="card-h"><h3>📚 รายงานที่เคยทำ</h3><small class="muted" id="aiCostSum"></small></div>
+        <div id="aiList"><div class="muted small">กำลังโหลด...</div></div>
+      </section>`;
+    ensureReports().then(drawAiList, err => { const el = $('#aiList'); if (el) el.innerHTML = `<div class="alert danger small">โหลดรายงานไม่สำเร็จ: ${esc(errMsg(err))}</div>`; });
+  }
+  function drawAiList() {
+    const el = $('#aiList'); if (!el || !S.reportsLoaded) return;
     const list = S.reports.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const icon = { day: '📝', range: '📊', image: '🖼️' };
-    const total = sum(list.map(r => +r.cost || 0));
-    openModal(`
-      <h2>📚 รายงาน AI ที่เคยทำ</h2>
-      <p class="muted small">${list.length} รายงาน · ค่าใช้จ่ายรวมโดยประมาณ $${total.toFixed(2)}</p>
-      ${list.length ? `<div class="menu-list">${list.map(r => `
-        <button class="menu-btn" data-act="ai-view" data-id="${esc(r.id)}"><span>${icon[r.kind] || '🤖'}</span>
-          <div><b>${esc(r.title || '')}</b><small>${fmtTs(r.createdAt)} · ${esc((AI_MODELS[r.model] || {}).short || r.model || '')} · $${(+r.cost || 0).toFixed(3)}</small></div></button>`).join('')}</div>`
-        : '<div class="empty">ยังไม่มีรายงาน</div>'}
-      <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ปิด</button></div>`);
+    const mk = today().slice(0, 7);
+    const monthCost = sum(list.filter(r => dstr(new Date(r.createdAt || 0)).startsWith(mk)).map(r => +r.cost || 0));
+    const s = $('#aiCostSum'); if (s) s.textContent = `เดือนนี้ ~$${monthCost.toFixed(2)} · ทั้งหมด ~$${sum(list.map(r => +r.cost || 0)).toFixed(2)}`;
+    const pg = paginate(list, 'ai');
+    el.innerHTML = list.length ? pagerHtml(pg, 'ai') + `<div class="menu-list">${pg.items.map(r => `
+      <button class="menu-btn" data-act="ai-view" data-id="${esc(r.id)}"><span>${icon[r.kind] || '🤖'}</span>
+        <div><b>${esc(r.title || '')}</b><small>${fmtTs(r.createdAt)} · ${esc((AI_MODELS[r.model] || {}).short || r.model || '')} · $${(+r.cost || 0).toFixed(3)}${r.text.includes(CONT_NOTE) ? ' · ยังเขียนไม่จบ' : ''}</small></div></button>`).join('')}</div>` + pagerHtml(pg, 'ai')
+      : '<div class="empty">ยังไม่มีรายงาน — กด "สรุปวันนี้" หรือ "รีวิวช่วงเวลา" ด้านบน</div>';
   }
+  function openReports() { closeModal(); tab = 'ai'; render(); window.scrollTo(0, 0); }
   function viewReport(id) {
     const r = (S.reports || []).find(x => x.id === id); if (!r) return;
     openModal(`
@@ -2387,7 +2436,6 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
       <div class="ai-out md">${mdToHtml(r.text)}</div>
       <div class="actions">
         <button class="btn danger" data-act="ai-del" data-id="${esc(r.id)}">ลบ</button><span class="grow"></span>
-        <button class="btn" data-act="ai-reports">‹ รายการ</button>
         <button class="btn" data-act="close">ปิด</button></div>`);
   }
   async function deleteReport(id, btn) {
@@ -2396,7 +2444,7 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
       await store.remove('reports', id);
       S.reports = (S.reports || []).filter(r => r.id !== id);
     });
-    if (ok) { toast('ลบแล้ว'); openReports(); }
+    if (ok) { toast('ลบแล้ว'); closeModal(); if (tab === 'ai') drawAiList(); }
   }
 
   async function aiTest(btn) {
@@ -2729,6 +2777,7 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
         render(); toast('บันทึกการตั้งค่า AI แล้ว ✓'); break;
       }
       case 'ai-test': aiTest(t); break;
+      case 'ai-cont': aiContinue(); break;
       case 'ai-clear':
         if (await confirmBox('ลบ API Key ออกจากเครื่องนี้?', 'ลบ Key')) { saveAiCfg({ ...aiCfg(), key: '' }); render(); toast('ลบ Key แล้ว'); }
         break;
@@ -2785,7 +2834,7 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
       case 'cash-view': cashView = t.dataset.v === 'THB' ? 'THB' : 'USD'; pages.cash = 1; render(); break;
       case 'page': {
         const key = t.dataset.key; pages[key] = +t.dataset.p || 1;
-        if (key === 'pnl') renderPnlBody(); else if (key === 'trades') renderTradesBody(); else render();
+        if (key === 'pnl') renderPnlBody(); else if (key === 'trades') renderTradesBody(); else if (key === 'ai') drawAiList(); else render();
         window.scrollTo(0, 0); break;
       }
       case 'save-risk': {
@@ -2845,6 +2894,8 @@ ${detail.map(tradeLine).join('\n') || '-'}`;
     else if (id === 'tfSym') { tradeSym = e.target.value; pages.trades = 1; renderTradesBody(); }
     else if (id === 'tfSess') { tradeSess = e.target.value; pages.trades = 1; renderTradesBody(); }
     else if (id === 'tfOut') { tradeOut = e.target.value; pages.trades = 1; renderTradesBody(); }
+    else if (id === 'tfKind') { P.tradeKind = e.target.value; savePrefs(); pages.trades = 1; renderTradesBody(); }
+    else if (id === 'aiTest') { P.aiTest = e.target.checked; savePrefs(); toast(P.aiTest ? 'รวมออเดอร์ทดสอบในการวิเคราะห์ ✓' : 'วิเคราะห์เฉพาะออเดอร์จริง'); }
     else if (id === 'mt5File') { readMt5File(e.target.files[0]); e.target.value = ''; }
     else if (id === 'pinAfter') {
       const c = pinCfg(); if (c) { c.after = +e.target.value; localStorage.setItem(PIN_KEY, JSON.stringify(c)); toast('บันทึกแล้ว ✓'); }

@@ -66,12 +66,18 @@
   const optNum = v => (v === null || v === undefined || v === '' || !Number.isFinite(+v) ? null : +v);
   const ids = a => (Array.isArray(a) ? a.filter(isId) : []);
 
+  // เวลา "HH:MM" (ไม่บังคับ) — input type=time บางเครื่องส่ง "HH:MM:SS" มา จึงตัดเหลือ 5 ตัว
+  const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const cleanTime = v => { const s = String(v || '').trim().slice(0, 5); return TIME_RE.test(s) ? s : ''; };
+  const nowTime = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+
   function cleanPnl(r) {
     if (!r || !isId(r.id) || !DATE_RE.test(r.date) || !Number.isFinite(+r.amount)) return null;
     const disc = Number.isInteger(r.discipline) && r.discipline >= 1 && r.discipline <= 5 ? r.discipline : 0;
     return {
       id: r.id, accountId: isId(r.accountId) ? r.accountId : 'main', date: r.date, currency: cur2(r.currency),
       amount: +r.amount, rate: posNum(r.rate), trades: Number.isInteger(r.trades) && r.trades >= 0 ? r.trades : null,
+      time: cleanTime(r.time),
       note: String(r.note || ''), link: safeUrl(r.link), imageIds: ids(r.imageIds),
       discipline: disc, moods: Array.isArray(r.moods) ? r.moods.filter(m => MOOD_LABEL[m]) : [],
       createdAt: +r.createdAt || 0, updatedAt: +r.updatedAt || 0,
@@ -89,12 +95,14 @@
     const symbol = String(r.symbol || '').toUpperCase().replace(/[^A-Z0-9._/!-]/g, '').slice(0, 20);
     if (!symbol) return null;
     return {
-      id: r.id, accountId: isId(r.accountId) ? r.accountId : 'main', date: r.date, symbol, side: r.side === 'sell' ? 'sell' : 'buy',
+      id: r.id, accountId: isId(r.accountId) ? r.accountId : 'main', date: r.date, time: cleanTime(r.time), symbol, side: r.side === 'sell' ? 'sell' : 'buy',
       setups: Array.isArray(r.setups) ? [...new Set(r.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean))].slice(0, 10) : [],
       entry: optNum(r.entry), sl: optNum(r.sl), tp: optNum(r.tp), exit: optNum(r.exit), lot: optNum(r.lot),
       result: RESULT_LABEL[r.result] ? r.result : null,
       pnl: optNum(r.pnl), currency: cur2(r.currency), rate: posNum(r.rate),
+      commission: optNum(r.commission), swap: optNum(r.swap),
       note: String(r.note || ''), link: safeUrl(r.link), imageIds: ids(r.imageIds),
+      ...(isId(r.mt5Id) ? { mt5Id: r.mt5Id } : {}),
       createdAt: +r.createdAt || 0, updatedAt: +r.updatedAt || 0,
     };
   }
@@ -119,16 +127,19 @@
       rate: 36, setups: DEFAULT_SETUPS.slice(),
       lossLimit: { value: 0, unit: 'THB' }, target: { value: 0, cur: 'THB' },
       lastBackup: 0, backupSnooze: 0,
+      contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
     },
   };
   // ค่าที่แยกตามเครื่อง (สกุลเงินที่แสดง, บัญชีที่เลือก, ค่าล่าสุดในฟอร์ม)
   const PREF_KEY = 'ma3-prefs';
   const hadPrefs = (() => { try { return !!localStorage.getItem(PREF_KEY); } catch { return false; } })();
-  const P = { cur: 'THB', account: 'all', lastCur: 'USD', lastCashCur: 'THB', lastTradeCur: 'USD' };
+  const P = { cur: 'THB', account: 'all', lastCur: 'USD', lastCashCur: 'THB', lastTradeCur: 'USD', riskVal: 1, riskMode: 'pct' };
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY)) || {};
     for (const k of ['cur', 'lastCur', 'lastCashCur', 'lastTradeCur']) if (p[k] === 'USD' || p[k] === 'THB') P[k] = p[k];
     if (isId(p.account)) P.account = p.account;
+    if (posNum(p.riskVal)) P.riskVal = +p.riskVal;
+    if (p.riskMode === 'usd' || p.riskMode === 'pct') P.riskMode = p.riskMode;
   } catch { /* ignore */ }
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(P)); } catch { /* ignore */ } };
 
@@ -137,6 +148,10 @@
   let listMonth = monthKey(new Date());
   let tradeMonth = monthKey(new Date());
   let tradeScope = 'month', tradeSetup = '', tradeSym = '', tradeQuery = '', pnlQuery = '';
+  let tradeSess = '', tradeOut = '', tradeView = 'list';
+  let tradeCharts = [];
+  let review = null;   // { items: [{ t, imgId, k, n }], i }
+  let mt5 = null;      // ข้อมูลที่อ่านจากไฟล์ MT5 (รอยืนยันนำเข้า)
   let charts = [];
   let formImgs = [], removedImgs = [], formToken = 0;
   let busy = false;
@@ -154,12 +169,17 @@
   };
   const val = (r, to = P.cur) => conv(r.amount, r.currency, r.rate, to);
   const cashVal = (r, to = P.cur) => (r.type === 'deposit' ? 1 : -1) * val(r, to);
-  const tradeVal = (t, to = P.cur) => (t.pnl == null ? 0 : conv(t.pnl, t.currency, t.rate, to));
+  // กำไรสุทธิของออเดอร์ = กำไร − ค่าคอม + Swap (null ถ้าไม่ได้ใส่กำไร)
+  const tradeNet = t => (t.pnl == null ? null : round2(t.pnl - (t.commission || 0) + (t.swap || 0)));
+  const tradeVal = (t, to = P.cur) => (t.pnl == null ? 0 : conv(tradeNet(t), t.currency, t.rate, to));
   const accName = id => (S.accounts.find(a => a.id === id) || {}).name || '-';
   const defaultAcc = () => (P.account !== 'all' && S.accounts.some(a => a.id === P.account) ? P.account : S.accounts[0].id);
   const upsert = (arr, rec) => { const i = arr.findIndex(x => x.id === rec.id); i >= 0 ? (arr[i] = rec) : arr.push(rec); };
   const saveSettings = () => store.put('meta', { id: 'settings', ...S.settings }).catch(e => console.warn('save settings', e));
   const byCreated = (a, b) => (a.createdAt || 0) - (b.createdAt || 0);
+  // เรียงตามเวลาในวัน (รายการที่ไม่ใส่เวลาอยู่ท้าย) แล้วตามลำดับที่บันทึก
+  const byTime = (a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || byCreated(a, b);
+  const timeField = (time, date) => `<label>เวลา<input type="time" name="time" value="${esc(time != null ? time : (date === today() ? nowTime() : ''))}"></label>`;
 
   function tradeR(t) {
     if (t.entry == null || t.sl == null) return null;
@@ -179,9 +199,50 @@
     const risk = Math.abs(t.entry - t.sl);
     return risk > 0 ? Math.abs(t.tp - t.entry) / risk : null;
   }
+  // ---- Session (เวลาไทย) ----
+  const SESSIONS = [['asia', '🌏 เอเชีย', 5, 13], ['london', '💷 ลอนดอน', 14, 18], ['overlap', '🔥 ลอนดอน+NY', 19, 23], ['ny', '💵 NY ช่วงท้าย', 0, 4]];
+  const SESS_LABEL = Object.fromEntries(SESSIONS.map(s => [s[0], s[1]]));
+  const sessionOf = time => {
+    if (!time) return null;
+    const h = +time.slice(0, 2);
+    const s = SESSIONS.find(([, , a, b]) => h >= a && h <= b);
+    return s ? s[0] : null;
+  };
+
+  // ---- ขนาดสัญญา (Exness Standard) สำหรับคำนวณ Lot ----
+  // q: 'USD' = ราคาเป็น USD (XXXUSD), 'BASE' = USD เป็นสกุลหลัก (USDXXX ต้องหารด้วยราคา)
+  const CONTRACTS = {
+    XAUUSD: { size: 100, q: 'USD' }, XAGUSD: { size: 5000, q: 'USD' }, BTCUSD: { size: 1, q: 'USD' }, ETHUSD: { size: 1, q: 'USD' },
+    EURUSD: { size: 1e5, q: 'USD' }, GBPUSD: { size: 1e5, q: 'USD' }, AUDUSD: { size: 1e5, q: 'USD' }, NZDUSD: { size: 1e5, q: 'USD' },
+    USDJPY: { size: 1e5, q: 'BASE' }, USDCHF: { size: 1e5, q: 'BASE' }, USDCAD: { size: 1e5, q: 'BASE' },
+  };
+  // ตัดตัวพิมพ์เล็กท้ายชื่อแบบ Exness (XAUUSDm → XAUUSD) แต่ไม่ตัดถ้าพิมพ์เล็กทั้งคำ (eurusd → EURUSD)
+  const normSym = s => String(s || '').trim().replace(/^([A-Z0-9._/!-]{3,})[a-z]{1,3}$/, '$1').toUpperCase().replace(/[^A-Z0-9._/!-]/g, '').slice(0, 20);
+  const contractOf = sym => (S.settings.contracts || {})[sym] || CONTRACTS[sym] || null;
+  // คำนวณ Lot จากความเสี่ยง → { lot, riskUSD, perLot, tpUSD, rr } หรือ { err }
+  function calcLot({ symbol, entry, sl, tp, bal, risk, mode }) {
+    const sym = normSym(symbol);
+    if (!sym) return { err: 'ใส่คู่เงิน' };
+    const c = contractOf(sym);
+    if (!c) return { err: `ยังไม่รู้ขนาดสัญญาของ ${sym} — เพิ่มได้ในตั้งค่า` };
+    if (!(entry > 0) || !(sl > 0)) return { err: 'ใส่จุดเข้าและ SL' };
+    const dist = Math.abs(entry - sl);
+    if (!(dist > 0)) return { err: 'SL ต้องไม่เท่ากับจุดเข้า' };
+    const perLot = dist * c.size / (c.q === 'BASE' ? entry : 1); // ขาดทุนต่อ 1 lot ถ้าชน SL (USD)
+    const riskUSD = mode === 'usd' ? risk : (bal * risk) / 100;
+    if (!(riskUSD > 0)) return { err: 'ใส่ความเสี่ยงและยอดพอร์ต' };
+    const raw = riskUSD / perLot;
+    const lot = Math.floor(raw * 100 + 1e-9) / 100;
+    const out = { sym, lot: Math.max(lot, 0.01), raw, perLot, riskTarget: riskUSD, riskUSD: Math.max(lot, 0.01) * perLot };
+    if (lot < 0.01) out.warn = `ความเสี่ยงต่ำกว่า lot ขั้นต่ำ — เปิด 0.01 จะเสี่ยงจริง $${(0.01 * perLot).toFixed(2)}`;
+    if (tp > 0) { const td = Math.abs(tp - entry); out.tpUSD = out.lot * td * c.size / (c.q === 'BASE' ? entry : 1); out.rr = td / dist; }
+    return out;
+  }
+
   // 1 = ชนะ, -1 = แพ้, 0 = เสมอ, null = ไม่ทราบ
   function tradeOutcome(t) {
-    if (t.pnl != null) return t.pnl > 0 ? 1 : t.pnl < 0 ? -1 : 0;
+    const net = tradeNet(t);
+    if (net != null) return net > 0 ? 1 : net < 0 ? -1 : 0;
     const r = tradeR(t);
     if (r != null) return r > 1e-6 ? 1 : r < -1e-6 ? -1 : 0;
     return t.result === 'tp' ? 1 : t.result === 'sl' ? -1 : t.result === 'be' ? 0 : null;
@@ -205,6 +266,14 @@
     if (m.target && nonNeg(m.target.value) !== null) s.target = { value: nonNeg(m.target.value), cur: cur2(m.target.cur) };
     if (nonNeg(m.lastBackup) !== null) s.lastBackup = nonNeg(m.lastBackup);
     if (nonNeg(m.backupSnooze) !== null) s.backupSnooze = nonNeg(m.backupSnooze);
+    if (m.contracts && typeof m.contracts === 'object') {
+      const c = {};
+      for (const [k, v] of Object.entries(m.contracts).slice(0, 100)) {
+        const sym = normSym(k);
+        if (sym && v && posNum(v.size) && (v.q === 'USD' || v.q === 'BASE')) c[sym] = { size: +v.size, q: v.q };
+      }
+      s.contracts = c;
+    }
     // ย้ายค่าที่เคยเก็บรวม (v1) มาเป็นค่าประจำเครื่อง
     if (!hadPrefs && !applyMeta.migrated) {
       applyMeta.migrated = true;
@@ -273,9 +342,23 @@
     const r = dialogResolve; dialogResolve = null;
     if (r) r(v);
   }
+  // ปัดซ้าย/ขวาในโหมดทบทวนรูป
+  let touchX = null, touchY = null;
+  document.addEventListener('touchstart', e => {
+    if (!review || !e.target.closest('#review')) return;
+    touchX = e.touches[0].clientX; touchY = e.touches[0].clientY;
+  }, { passive: true });
+  document.addEventListener('touchend', e => {
+    if (!review || touchX === null) return;
+    const dx = e.changedTouches[0].clientX - touchX, dy = e.changedTouches[0].clientY - touchY;
+    touchX = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) moveReview(dx < 0 ? 1 : -1);
+  }, { passive: true });
+
   window.addEventListener('popstate', () => {
     if (skipPop) { skipPop--; return; }
     if (viewerOpen()) { hideViewer(true); return; }
+    if (review) { closeReview('none'); return; }
     if (dialogOpen()) { closeDialog(false); history.pushState({ modal: 1 }, ''); return; }
     if (modalOpen()) {
       if (busy) { history.pushState({ modal: 1 }, ''); return; }
@@ -437,6 +520,7 @@
     // บัญชีที่เลือกไว้ถูกลบ/ไม่มีอยู่ (เช่น ค่าซิงก์มาทีหลังรายชื่อบัญชี) → กลับไปดูทุกบัญชี
     if (P.account !== 'all' && !S.accounts.some(a => a.id === P.account)) { P.account = 'all'; savePrefs(); }
     charts.forEach(c => c.destroy()); charts = [];
+    tradeCharts.forEach(c => c.destroy()); tradeCharts = [];
     renderHeader();
     $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     $('#fab').classList.toggle('hidden', tab === 'settings');
@@ -693,6 +777,7 @@
       </div>
       ${p.note ? `<div class="item-note">${esc(p.note)}</div>` : ''}
       <div class="item-meta">
+        ${p.time ? `<span>🕐 ${p.time}</span>` : ''}
         ${S.accounts.length > 1 ? `<span>🏦 ${esc(accName(p.accountId))}</span>` : ''}
         ${p.trades ? `<span>${p.trades} ออเดอร์</span>` : ''}
         ${p.moods.map(m => `<span>${MOOD_LABEL[m]}</span>`).join('')}
@@ -733,7 +818,7 @@
       ${dates.length ? dates.map((d, i) => `
         <section class="day-group">
           <div class="day-head"><span>${fmtDate(d)}</span><b class="${cls(dayTotals[i])}">${fmtMoney(dayTotals[i], undefined, true)}</b></div>
-          ${byDate[d].sort(byCreated).map(pnlItem).join('')}
+          ${byDate[d].sort(byTime).map(pnlItem).join('')}
         </section>`).join('') : `<div class="empty">${q ? 'ไม่พบรายการที่ค้นหา' : 'ยังไม่มีรายการในเดือนนี้<br>กดปุ่ม + เพื่อเพิ่ม'}</div>`}`;
   }
 
@@ -747,10 +832,14 @@
           <b>${esc(t.symbol)}</b><span class="side ${t.side}">${t.side.toUpperCase()}</span>
           ${t.result ? `<span class="res ${t.result}">${RESULT_LABEL[t.result]}</span>` : ''}
           <span class="grow"></span>
-          ${t.pnl != null ? `<b class="${cls(t.pnl)}">${fmtMoney(t.pnl, t.currency, true)}</b>` : ''}
+          ${t.pnl != null ? `<b class="${cls(tradeNet(t))}">${fmtMoney(tradeNet(t), t.currency, true)}</b>` : ''}
         </div>
         ${t.setups.length ? `<div class="chips mini">${t.setups.map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>` : ''}
         <div class="item-meta">
+          ${t.time ? `<span>🕐 ${t.time}</span>` : ''}
+          ${t.commission ? `<span>คอม -${fmtMoney(t.commission, t.currency)}</span>` : ''}
+          ${t.swap ? `<span>swap <span class="${cls(t.swap)}">${fmtMoney(t.swap, t.currency, true)}</span></span>` : ''}
+          ${t.mt5Id ? '<span>MT5</span>' : ''}
           ${r != null ? `<span class="${cls(r)}">${fmtR(r)}</span>` : ''}
           ${rr != null ? `<span>RR 1:${rr.toFixed(2)}</span>` : ''}
           ${t.lot != null ? `<span>lot ${fmtNum(t.lot, 2)}</span>` : ''}
@@ -781,11 +870,52 @@
           <button data-act="tscope" data-v="month" class="${tradeScope === 'month' ? 'active' : ''}">รายเดือน</button>
           <button data-act="tscope" data-v="all" class="${tradeScope === 'all' ? 'active' : ''}">ทั้งหมด</button>
         </div>
+        <div class="seg">
+          <button data-act="tview" data-v="list" class="${tradeView === 'list' ? 'active' : ''}">☰ รายการ</button>
+          <button data-act="tview" data-v="gallery" class="${tradeView === 'gallery' ? 'active' : ''}">🖼️ แกลเลอรี</button>
+        </div>
+      </div>
+      <div class="filters">
         <select id="tfSetup"><option value="">ทุก Setup</option>${setups.map(s => `<option value="${esc(s)}" ${s === tradeSetup ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
         <select id="tfSym"><option value="">ทุกคู่</option>${syms.map(s => `<option value="${esc(s)}" ${s === tradeSym ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+        <select id="tfSess"><option value="">ทุก Session</option>${SESSIONS.map(([k, l]) => `<option value="${k}" ${k === tradeSess ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <select id="tfOut"><option value="">ผลทั้งหมด</option>${[['win', '✅ ชนะ'], ['loss', '❌ แพ้'], ['be', '➖ เสมอ']].map(([k, l]) => `<option value="${k}" ${k === tradeOut ? 'selected' : ''}>${l}</option>`).join('')}</select>
       </div>
       <div id="tlist"></div>`;
     renderTradesBody();
+  }
+
+  function filteredTrades() {
+    const q = tradeQuery.trim();
+    const OUT = { win: 1, loss: -1, be: 0 };
+    return S.trades.filter(t => inAcc(t)
+      && (q ? matchQ(`${t.symbol} ${t.side} ${t.setups.join(' ')} ${t.note} ${t.result ? RESULT_LABEL[t.result] : ''} ${t.date}`, q)
+        : tradeScope === 'all' || t.date.startsWith(tradeMonth))
+      && (!tradeSetup || t.setups.includes(tradeSetup))
+      && (!tradeSym || t.symbol === tradeSym)
+      && (!tradeSess || sessionOf(t.time) === tradeSess)
+      && (!tradeOut || tradeOutcome(t) === OUT[tradeOut]));
+  }
+
+  function drawHourChart(list) {
+    const el = $('#hrChart'); if (!el || !window.Chart) return;
+    const sums = Array(24).fill(0), cnt = Array(24).fill(0), wins = Array(24).fill(0);
+    for (const t of list) {
+      if (!t.time) continue;
+      const h = +t.time.slice(0, 2); sums[h] += tradeVal(t); cnt[h]++;
+      if (tradeOutcome(t) === 1) wins[h]++;
+    }
+    const data = sums.map(round2);
+    tradeCharts.push(new Chart(el, {
+      type: 'bar',
+      data: { labels: data.map((_, h) => String(h)), datasets: [{ label: 'กำไร', data, backgroundColor: data.map(v => (v >= 0 ? '#22c55e' : '#ef4444')), borderRadius: 3 }] },
+      options: chartOpts({
+        plugins: {
+          legend: { display: false },
+          tooltip: { callbacks: { title: it => `${it[0].label}:00–${it[0].label}:59 น.`, label: ctx => `${fmtMoney(ctx.parsed.y, undefined, true)} · ${cnt[ctx.dataIndex]} ออเดอร์ · Win ${cnt[ctx.dataIndex] ? Math.round((wins[ctx.dataIndex] / cnt[ctx.dataIndex]) * 100) : 0}%` } },
+        },
+      }),
+    }));
   }
 
   function groupStats(list, keyFn) {
@@ -815,12 +945,10 @@
 
   function renderTradesBody() {
     const el = $('#tlist'); if (!el) return;
+    tradeCharts.forEach(c => c.destroy()); tradeCharts = [];
     const q = tradeQuery.trim();
-    const list = S.trades.filter(t => inAcc(t)
-      && (q ? matchQ(`${t.symbol} ${t.side} ${t.setups.join(' ')} ${t.note} ${t.result ? RESULT_LABEL[t.result] : ''} ${t.date}`, q)
-        : tradeScope === 'all' || t.date.startsWith(tradeMonth))
-      && (!tradeSetup || t.setups.includes(tradeSetup))
-      && (!tradeSym || t.symbol === tradeSym));
+    const list = filteredTrades();
+    const timed = list.filter(t => t.time);
     const out = list.map(tradeOutcome);
     const w = out.filter(o => o === 1).length, l = out.filter(o => o === -1).length;
     const rs = list.map(tradeR).filter(r => r != null);
@@ -842,19 +970,93 @@
           ${statRow('กำไรรวม', `<span class="${cls(tot)}">${fmtMoney(tot, undefined, true)}</span>`)}
           ${statRow('R เฉลี่ย', rs.length ? `<span class="${cls(sum(rs))}">${fmtR(sum(rs) / rs.length)}</span>` : '-')}
         </div>
-        ${list.length ? `<details class="analysis" ${list.length >= 3 ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / คู่เงิน / ฝั่ง</summary>
+        ${list.length ? `<details class="analysis" ${list.length >= 3 && tradeView === 'list' ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
           ${statTable('Setup', groupStats(list, t => (t.setups.length ? t.setups : ['(ไม่ระบุ)'])))}
+          ${timed.length ? `${statTable('Session', groupStats(timed, t => [SESS_LABEL[sessionOf(t.time)]]))}
+            <div class="lbl">กำไรตามชั่วโมง (เวลาไทย)</div>
+            <div class="chart-box short"><canvas id="hrChart"></canvas></div>` : '<p class="muted small">ใส่เวลาในออเดอร์เพื่อดูผลตาม Session และรายชั่วโมง</p>'}
           ${statTable('คู่เงิน', groupStats(list, t => [t.symbol]))}
           ${statTable('ฝั่ง', groupStats(list, t => [t.side.toUpperCase()]))}
-          <p class="muted small">Win rate ไม่นับออเดอร์เสมอทุน · กำไรนับเฉพาะออเดอร์ที่ใส่จำนวนเงิน · ไม่รวมกับยอดเงินในพอร์ต</p>
+          <p class="muted small">Win rate ไม่นับออเดอร์เสมอทุน · กำไรเป็นกำไรสุทธิ (หักค่าคอม/รวม Swap) · ไม่รวมกับยอดเงินในพอร์ต
+            · Session: เอเชีย 05–13 น., ลอนดอน 14–18 น., ลอนดอน+NY 19–23 น., NY ช่วงท้าย 00–04 น.</p>
         </details>` : ''}
       </section>
-      ${dates.length ? dates.map(d => `
+      ${tradeView === 'gallery' ? galleryHtml(list, q) : dates.length ? dates.map(d => `
         <section class="day-group">
           <div class="day-head"><span>${fmtDate(d)}</span><span>${byDate[d].length} ออเดอร์</span></div>
-          ${byDate[d].sort(byCreated).map(tradeItem).join('')}
+          ${byDate[d].sort(byTime).map(tradeItem).join('')}
         </section>`).join('') : `<div class="empty">${q ? 'ไม่พบออเดอร์ที่ค้นหา' : 'ยังไม่มีออเดอร์<br>กดปุ่ม + เพื่อบันทึกออเดอร์ที่อยากเก็บไว้ทบทวน'}</div>`}`;
+    if (timed.length) drawHourChart(timed);
     loadThumbs(el);
+  }
+
+  // ---------- แกลเลอรี / ทบทวนรูป ----------
+  const galleryTrades = list => list.filter(t => t.imageIds.length).sort((a, b) => (a.date === b.date ? byTime(a, b) : a.date < b.date ? 1 : -1));
+  function galleryHtml(list) {
+    const g = galleryTrades(list);
+    if (!g.length) return '<div class="empty">ไม่มีออเดอร์ที่แนบรูปในตัวกรองนี้</div>';
+    return `<div class="gallery">${g.map((t, i) => {
+      const net = tradeNet(t), o = tradeOutcome(t);
+      return `<button class="g-tile ${o === 1 ? 'win' : o === -1 ? 'loss' : ''}" data-act="review" data-i="${i}">
+        <div class="tthumb" data-img="${esc(t.imageIds[0])}">${t.imageIds.length > 1 ? `<span>+${t.imageIds.length - 1}</span>` : ''}</div>
+        <div class="g-cap"><b>${esc(t.symbol)}</b> <span class="side ${t.side}">${t.side.toUpperCase()}</span>
+          ${net != null ? `<b class="${cls(net)}">${fmtMoney(net, t.currency, true)}</b>` : ''}<br><small>${fmtShort(t.date)}${t.time ? ' ' + t.time : ''}</small></div>
+      </button>`;
+    }).join('')}</div>`;
+  }
+
+  function openReview(startTrade) {
+    const g = galleryTrades(filteredTrades());
+    const items = [];
+    g.forEach(t => t.imageIds.forEach((imgId, k) => items.push({ t, imgId, k, n: t.imageIds.length })));
+    if (!items.length) return;
+    const start = Math.max(0, items.findIndex(x => x.t === g[startTrade]));
+    review = { items, i: start };
+    $('#review').classList.remove('hidden');
+    document.body.classList.add('noscroll');
+    history.pushState({ modal: 1, review: 1 }, '');
+    drawReview();
+  }
+  function drawReview() {
+    if (!review) return;
+    const { items, i } = review, it = items[i], t = it.t;
+    const net = tradeNet(t), r = tradeR(t);
+    $('#rvCount').textContent = `${i + 1} / ${items.length}`;
+    const img = $('#rvImg');
+    img.removeAttribute('src'); $('#rvLoading').classList.remove('hidden');
+    getImg(it.imgId).then(d => {
+      if (!review || review.items[review.i] !== it) return;
+      $('#rvLoading').classList.toggle('hidden', !!d);
+      if (d) img.src = d; else $('#rvLoading').textContent = 'โหลดรูปไม่ได้';
+    });
+    [items[i + 1], items[i - 1]].forEach(x => x && getImg(x.imgId)); // โหลดรูปข้างเคียงรอไว้
+    $('#rvInfo').innerHTML = `
+      <div class="trade-top"><b>${esc(t.symbol)}</b><span class="side ${t.side}">${t.side.toUpperCase()}</span>
+        ${t.result ? `<span class="res ${t.result}">${RESULT_LABEL[t.result]}</span>` : ''}
+        ${it.n > 1 ? `<span class="muted small">รูป ${it.k + 1}/${it.n}</span>` : ''}
+        <span class="grow"></span>${net != null ? `<b class="${cls(net)}">${fmtMoney(net, t.currency, true)}</b>` : ''}</div>
+      <div class="item-meta"><span>${fmtDate(t.date)}${t.time ? ' 🕐 ' + t.time : ''}</span>
+        ${r != null ? `<span class="${cls(r)}">${fmtR(r)}</span>` : ''}
+        ${t.setups.map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>
+      ${t.note ? `<div class="item-note">${esc(t.note)}</div>` : ''}
+      <button class="btn small" data-act="rv-edit" data-id="${esc(t.id)}">✏️ แก้ไขออเดอร์</button>`;
+  }
+  function moveReview(d) {
+    if (!review) return;
+    const n = review.i + d;
+    if (n < 0 || n >= review.items.length) { toast(n < 0 ? 'รูปแรกแล้ว' : 'รูปสุดท้ายแล้ว', 1200); return; }
+    review.i = n; drawReview();
+  }
+  const reviewOpen = () => !!review;
+  function closeReview(how = 'back') {
+    if (!review) return;
+    review = null;
+    $('#review').classList.add('hidden'); $('#rvImg').removeAttribute('src');
+    if (!modalOpen()) document.body.classList.remove('noscroll');
+    if (history.state && history.state.review) {
+      if (how === 'back') goBack();
+      else if (how === 'replace') history.replaceState({ modal: 1 }, ''); // เปิดหน้าต่างอื่นต่อในตำแหน่งประวัติเดิม
+    }
   }
 
   // ---------- ฝาก/ถอน ----------
@@ -913,6 +1115,26 @@
       </section>
 
       <section class="card">
+        <h3>📥 นำเข้าจาก MT5</h3>
+        <p class="muted small">MT5 บนคอม → หน้าต่าง Toolbox แท็บ <b>History</b> → คลิกขวา → <b>Report</b> → <b>HTML</b> แล้วเลือกไฟล์ที่ได้<br>
+          นำเข้าไฟล์เดิมซ้ำได้ ระบบข้ามรายการที่มีอยู่แล้ว · วันที่บันทึกกำไร/ขาดทุนเองไว้จะไม่ถูกแตะ</p>
+        <button class="btn" data-act="mt5-import">📄 เลือกไฟล์ Report</button>
+        <input type="file" id="mt5File" accept=".html,.htm,text/html" hidden>
+      </section>
+
+      <section class="card">
+        <h3>🧮 ขนาดสัญญา (คำนวณ Lot)</h3>
+        <p class="muted small">มีให้แล้ว (Exness Standard): ${Object.keys(CONTRACTS).join(', ')}</p>
+        ${Object.keys(S.settings.contracts).length ? `<div class="chips">${Object.entries(S.settings.contracts).map(([k, v]) => `<span class="chip on">${esc(k)} · ${fmtNum(v.size, 4)}${v.q === 'BASE' ? ' (USD หลัก)' : ''}<button class="chip-x" data-act="rm-contract" data-v="${esc(k)}" aria-label="ลบ">✕</button></span>`).join('')}</div>` : ''}
+        <div class="inline wrap">
+          <input id="ctSym" type="text" maxlength="20" placeholder="คู่ เช่น US30" autocapitalize="characters">
+          <input id="ctSize" type="number" inputmode="decimal" step="any" min="0" placeholder="1 lot = ?">
+          <select id="ctQ"><option value="USD">ราคาเป็น USD</option><option value="BASE">USD เป็นสกุลหลัก</option></select>
+          <button class="btn" data-act="add-contract">เพิ่ม</button>
+        </div>
+      </section>
+
+      <section class="card">
         <h3>🎯 รายการ Setup</h3>
         <p class="muted small">ใช้เลือกตอนบันทึกออเดอร์ (ลบออกจากรายการได้ ออเดอร์เดิมไม่หาย)</p>
         <div class="chips">${S.settings.setups.map(s => `<span class="chip on">${esc(s)}<button class="chip-x" data-act="rm-setup" data-v="${esc(s)}" aria-label="ลบ">✕</button></span>`).join('') || '<span class="muted small">ยังไม่มี</span>'}</div>
@@ -947,7 +1169,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.1</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.3</p>`;
   }
 
   // =====================================================================
@@ -994,7 +1216,10 @@
     openModal(`
       <h2>${entry ? 'แก้ไข' : 'บันทึก'}กำไร/ขาดทุนรายวัน</h2>
       <form id="pnlForm" data-id="${entry ? esc(entry.id) : ''}" novalidate>
-        <label>วันที่<input type="date" name="date" value="${esc(e.date)}" required></label>
+        <div class="row2">
+          <label>วันที่<input type="date" name="date" value="${esc(e.date)}" required></label>
+          ${timeField(e.time, e.date)}
+        </div>
         ${accField(e.accountId)}
         ${seg('side', [['win', 'กำไร', 'g'], ['loss', 'ขาดทุน', 'r']], e.amount < 0 ? 'loss' : 'win')}
         ${seg('currency', [['USD', '$ USD'], ['THB', '฿ THB']], e.currency)}
@@ -1014,10 +1239,64 @@
     initImgs(e.imageIds);
   }
 
-  function openTradeForm(entry, date) {
+  // ยอดพอร์ตปัจจุบัน (ตามบัญชีที่เลือกดู) ในสกุลที่ต้องการ
+  const balanceIn = cur => sum(S.cash.filter(inAcc).map(c => cashVal(c, cur))) + sum(S.pnl.filter(inAcc).map(p => val(p, cur)));
+  const lotInputs = () => `
+    <div class="row2">
+      <label>ยอดพอร์ต ($)<input type="number" id="lcBal" inputmode="decimal" step="any" min="0" value="${Math.max(0, round2(balanceIn('USD'))) || ''}"></label>
+      <label>ความเสี่ยงต่อออเดอร์<div class="inline-pm"><input type="number" id="lcRisk" inputmode="decimal" step="any" min="0" value="${P.riskVal}">
+        <select id="lcMode"><option value="pct" ${P.riskMode === 'pct' ? 'selected' : ''}>%</option><option value="usd" ${P.riskMode === 'usd' ? 'selected' : ''}>$</option></select></div></label>
+    </div>
+    <div class="rr-info lc-out" id="lcOut"></div>`;
+
+  function openCalc(preset = {}) {
+    const syms = symbolsByUse();
+    const nv = v => (v == null ? '' : v);
+    openModal(`
+      <h2>🧮 คำนวณ Lot</h2>
+      <form id="calcForm" novalidate>
+        <label>คู่เงิน<input type="text" name="symbol" list="symList" value="${esc(preset.symbol || syms[0] || '')}" autocapitalize="characters" autocomplete="off" maxlength="20"></label>
+        <datalist id="symList">${syms.map(s => `<option value="${esc(s)}">`).join('')}</datalist>
+        <div class="chips quick">${syms.slice(0, 6).map(s => `<button type="button" class="chip" data-act="pick-sym" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div>
+        <div class="row3">
+          <label>จุดเข้า<input type="number" name="entry" inputmode="decimal" step="any" value="${nv(preset.entry)}"></label>
+          <label>SL<input type="number" name="sl" inputmode="decimal" step="any" value="${nv(preset.sl)}"></label>
+          <label>TP <small class="muted">(ถ้ามี)</small><input type="number" name="tp" inputmode="decimal" step="any" value="${nv(preset.tp)}"></label>
+        </div>
+        ${lotInputs()}
+        <p class="muted small">ขนาดสัญญาตามบัญชี Exness Standard (XAUUSD 1 lot = 100 oz) · Lot ปัดลงทีละ 0.01 เพื่อไม่ให้เสี่ยงเกินที่ตั้งไว้</p>
+        <div class="actions"><span class="grow"></span>
+          <button type="button" class="btn" data-act="close">ปิด</button>
+          <button type="button" class="btn primary" data-act="lc-to-trade">📝 บันทึกเป็นออเดอร์</button></div>
+      </form>`);
+    updateLot();
+  }
+
+  // อ่านค่าจากฟอร์มที่เปิดอยู่ (ฟอร์มออเดอร์ หรือ เครื่องคำนวณ) แล้วคำนวณ Lot
+  function lotFromForm() {
+    const f = $('#tradeForm') || $('#calcForm'); if (!f || !$('#lcOut')) return null;
+    const g = n => { const el = f.elements[n]; const v = el ? el.value.trim() : ''; return v === '' || !Number.isFinite(+v) ? null : +v; };
+    return calcLot({
+      symbol: f.elements.symbol.value, entry: g('entry'), sl: g('sl'), tp: g('tp'),
+      bal: +$('#lcBal').value || 0, risk: +$('#lcRisk').value || 0, mode: $('#lcMode').value,
+    });
+  }
+  function updateLot() {
+    const el = $('#lcOut'); if (!el) return;
+    const r = lotFromForm();
+    if (!r || r.err) { el.innerHTML = `<span class="muted">${esc(r ? r.err : '')}</span>`; return; }
+    const bal = +$('#lcBal').value || 0;
+    el.innerHTML = `Lot ที่ควรเปิด <b class="big-lot">${r.lot.toFixed(2)}</b>
+      <div>เสี่ยงจริง <b class="neg">-$${r.riskUSD.toFixed(2)}</b>${bal > 0 ? ` (${((r.riskUSD / bal) * 100).toFixed(2)}% ของพอร์ต)` : ''}
+      ${r.tpUSD != null ? ` · ถึง TP ได้ <b class="pos">+$${r.tpUSD.toFixed(2)}</b> (RR 1:${r.rr.toFixed(2)})` : ''}</div>
+      ${r.warn ? `<div class="warn-txt">⚠️ ${esc(r.warn)}</div>` : ''}`;
+  }
+
+  function openTradeForm(entry, date, preset = {}) {
     const e = entry || {
       date: date || today(), accountId: defaultAcc(), symbol: '', side: 'buy', setups: [], entry: null, sl: null, tp: null, exit: null, lot: null,
-      result: null, pnl: null, currency: P.lastTradeCur, rate: S.settings.rate, note: '', link: '', imageIds: [],
+      result: null, pnl: null, commission: null, swap: null, currency: P.lastTradeCur, rate: S.settings.rate, note: '', link: '', imageIds: [],
+      ...preset,
     };
     const syms = symbolsByUse();
     const setupList = [...new Set([...S.settings.setups, ...e.setups])];
@@ -1027,8 +1306,9 @@
       <form id="tradeForm" data-id="${entry ? esc(entry.id) : ''}" novalidate>
         <div class="row2">
           <label>วันที่<input type="date" name="date" value="${esc(e.date)}"></label>
-          <label>คู่เงิน<input type="text" name="symbol" list="symList" value="${esc(e.symbol)}" placeholder="XAUUSD" autocapitalize="characters" autocomplete="off" maxlength="20"></label>
+          ${timeField(e.time, e.date)}
         </div>
+        <label>คู่เงิน<input type="text" name="symbol" list="symList" value="${esc(e.symbol)}" placeholder="XAUUSD" autocapitalize="characters" autocomplete="off" maxlength="20"></label>
         <datalist id="symList">${syms.map(s => `<option value="${esc(s)}">`).join('')}</datalist>
         <div class="chips quick">${syms.slice(0, 6).map(s => `<button type="button" class="chip" data-act="pick-sym" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div>
         ${accField(e.accountId)}
@@ -1045,6 +1325,10 @@
           <label>จุดออก<input type="number" name="exit" inputmode="decimal" step="any" value="${nv(e.exit)}"></label>
         </div>
         <div class="rr-info" id="rrInfo"></div>
+        <details class="calc" id="lotCalc"><summary>🧮 คำนวณ Lot จากความเสี่ยง</summary>
+          ${lotInputs()}
+          <button type="button" class="btn small primary" data-act="lc-use">ใช้ Lot นี้</button>
+        </details>
         <div class="lbl">ผลลัพธ์</div>
         ${seg('result', RESULTS, e.result, true)}
         <div class="lbl">กำไร/ขาดทุนของออเดอร์ <small class="muted">(ไม่บังคับ · ไม่รวมกับยอดพอร์ต)</small></div>
@@ -1053,6 +1337,12 @@
           <label>จำนวนเงิน<input type="number" name="amount" inputmode="decimal" step="any" min="0" value="${e.pnl == null ? '' : Math.abs(e.pnl)}" placeholder="0.00"></label>
           <label>สกุลเงิน<select name="currency"><option value="USD" ${e.currency === 'USD' ? 'selected' : ''}>$ USD</option><option value="THB" ${e.currency === 'THB' ? 'selected' : ''}>฿ THB</option></select></label>
         </div>
+        <div class="row2">
+          <label>ค่าคอม <small class="muted">(ถูกหัก)</small><input type="number" name="commission" inputmode="decimal" step="any" min="0" value="${nv(e.commission)}" placeholder="0.00"></label>
+          <label>Swap <small class="muted">(+ ได้ / − เสีย)</small><div class="inline-pm"><input type="number" name="swap" inputmode="decimal" step="any" value="${nv(e.swap)}" placeholder="0.00">
+            <button type="button" class="btn small" data-act="pm" data-for="swap" aria-label="สลับบวก/ลบ">±</button></div></label>
+        </div>
+        <div class="muted small net-info" id="netInfo"></div>
         <input type="hidden" name="rate" value="${e.rate || S.settings.rate}">
         <label>บันทึก / บทเรียน<textarea name="note" rows="3" maxlength="2000" placeholder="เช่น เข้าตาม OB H1 รอ CHoCH M15 / ออกเร็วไปเพราะกลัว">${esc(e.note)}</textarea></label>
         ${linkField(e.link)}
@@ -1075,6 +1365,12 @@
       if ((t.side === 'buy' && t.sl > t.entry) || (t.side === 'sell' && t.sl < t.entry)) parts.push('<span class="neg">⚠️ SL อยู่ผิดฝั่ง</span>');
     }
     $('#rrInfo').innerHTML = parts.join(' · ') || '<span class="muted">ใส่จุดเข้า + SL แล้วระบบคำนวณ R ให้อัตโนมัติ</span>';
+    // กำไรสุทธิ
+    const amt = g('amount');
+    const net = amt == null ? null : (f.elements.pside.value === 'loss' ? -amt : amt) - (g('commission') || 0) + (g('swap') || 0);
+    $('#netInfo').innerHTML = net == null || (!g('commission') && !g('swap')) ? ''
+      : `กำไรสุทธิ (หักค่าคอม/รวม Swap): <b class="${cls(net)}">${fmtMoney(net, cur2(f.elements.currency.value), true)}</b>`;
+    updateLot();
   }
 
   function drawThumbs() {
@@ -1111,8 +1407,8 @@
   }
 
   function openDay(date) {
-    const rows = S.pnl.filter(p => inAcc(p) && p.date === date).sort(byCreated);
-    const trades = S.trades.filter(t => inAcc(t) && t.date === date).sort(byCreated);
+    const rows = S.pnl.filter(p => inAcc(p) && p.date === date).sort(byTime);
+    const trades = S.trades.filter(t => inAcc(t) && t.date === date).sort(byTime);
     const tot = sum(rows.map(p => val(p)));
     openModal(`
       <h2>${fmtDate(date)}</h2>
@@ -1133,6 +1429,7 @@
         <button class="menu-btn" data-act="add-pnl"><span>📈</span><div><b>กำไร/ขาดทุนรายวัน</b><small>ยอดรวมของวัน (นับเข้าพอร์ต)</small></div></button>
         <button class="menu-btn" data-act="add-trade"><span>🎯</span><div><b>ออเดอร์</b><small>เก็บรูป จุดเข้า/SL/TP ไว้ทบทวน</small></div></button>
         <button class="menu-btn" data-act="add-cash"><span>💰</span><div><b>ฝาก/ถอน</b><small>เงินเข้า-ออกพอร์ต</small></div></button>
+        <button class="menu-btn" data-act="open-calc"><span>🧮</span><div><b>คำนวณ Lot</b><small>จากยอดพอร์ต, % ความเสี่ยง และ SL</small></div></button>
       </div>
       <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ยกเลิก</button></div>`);
   }
@@ -1222,7 +1519,7 @@
     const rateRaw = String(fd.get('rate') || '').trim();
     const rate = rateRaw === '' ? S.settings.rate : posNum(rateRaw);
     if (!rate) { toast('อัตราแลกเปลี่ยนต้องมากกว่า 0'); return null; }
-    return { date, accountId, rate, currency: cur2(fd.get('currency')) };
+    return { date, time: cleanTime(fd.get('time')), accountId, rate, currency: cur2(fd.get('currency')) };
   }
   function readLink(fd) {
     const raw = String(fd.get('link') || '').trim(), link = safeUrl(raw);
@@ -1273,8 +1570,9 @@
     const symbol = String(fd.get('symbol') || '').toUpperCase().replace(/\s+/g, '');
     if (!symbol) return toast('กรุณาใส่คู่เงิน');
     const num = n => { const v = String(fd.get(n) || '').trim(); return v === '' ? null : Number.isFinite(+v) ? +v : NaN; };
-    const nums = { entry: num('entry'), sl: num('sl'), tp: num('tp'), exit: num('exit'), lot: num('lot') };
-    if (Object.values(nums).some(Number.isNaN)) return toast('ตัวเลขราคา/lot ไม่ถูกต้อง');
+    const nums = { entry: num('entry'), sl: num('sl'), tp: num('tp'), exit: num('exit'), lot: num('lot'), commission: num('commission'), swap: num('swap') };
+    if (Object.values(nums).some(Number.isNaN)) return toast('ตัวเลขราคา/lot/ค่าคอม ไม่ถูกต้อง');
+    if (nums.commission != null && nums.commission < 0) return toast('ค่าคอมใส่เป็นตัวเลขบวก (ระบบหักให้เอง)');
     const amtRaw = String(fd.get('amount') || '').trim();
     let pnl = null;
     if (amtRaw !== '') {
@@ -1290,6 +1588,7 @@
       setups: $$('#setupChips .chip.on', form).map(b => b.dataset.v),
       result: fd.get('result') || null, pnl,
       note: String(fd.get('note') || '').trim(), link, imageIds: imgs.map(i => i.id),
+      mt5Id: old ? old.mt5Id : undefined, // เก็บเลข Position จาก MT5 ไว้ (กันนำเข้าซ้ำ)
       createdAt: old ? old.createdAt : Date.now(), updatedAt: Date.now(),
     });
     if (!rec) return toast('ข้อมูลไม่ถูกต้อง');
@@ -1473,6 +1772,172 @@
     a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  // =====================================================================
+  //  นำเข้าจาก MT5 (ไฟล์ Report แบบ HTML)
+  //  อ่านตารางตามชื่อคอลัมน์ภาษาอังกฤษที่ MT5 ใช้ทุกภาษา (Volume, S / L, T / P, Swap, Balance)
+  // =====================================================================
+  const MT5_DT = /^(\d{4})\.(\d{2})\.(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?$/;
+  const mtNum = s => { const v = String(s || '').replace(/[\s ]/g, ''); return v === '' || !Number.isFinite(+v) ? null : +v; };
+  // เวลาเซิร์ฟเวอร์ + offset ชั่วโมง → { date, time } (คำนวณแบบ UTC เพื่อไม่ให้เขตเวลาเครื่องมายุ่ง)
+  function mtShift(s, off) {
+    const m = MT5_DT.exec(s); if (!m) return null;
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] + off, +m[5], +(m[6] || 0)));
+    return { date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`, time: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}` };
+  }
+
+  function parseMt5(text) {
+    const doc = new DOMParser().parseFromString(text, 'text/html');
+    const pos = [], deals = [];
+    let mode = null, H = null;
+    const cm = (doc.body ? doc.body.textContent : '').match(/\((USD|USC|EUR|GBP|JPY|THB)[,\s ]/);
+    const currency = cm ? cm[1] : 'USD';
+    for (const tr of doc.querySelectorAll('tr')) {
+      if (tr.querySelector('th')) { mode = null; continue; } // หัวข้อ section ใหม่
+      const cells = [...tr.children].filter(c => !c.classList.contains('hidden')).map(c => c.textContent.replace(/ /g, ' ').trim());
+      const has = k => cells.includes(k);
+      if (has('Volume') && has('S / L') && has('Swap')) { mode = 'pos'; H = { vol: cells.indexOf('Volume'), sl: cells.indexOf('S / L'), tp: cells.indexOf('T / P'), swap: cells.indexOf('Swap') }; continue; }
+      if (has('Volume') && has('Balance')) { mode = 'deal'; H = { bal: cells.indexOf('Balance') }; continue; }
+      if (has('Volume') && has('S / L')) { mode = 'order'; continue; }
+      if (!MT5_DT.test(cells[0] || '')) continue;
+      if (mode === 'pos' && cells.length > H.swap + 1) {
+        pos.push({
+          open: cells[0], id: cells[1], symbol: cells[2], type: (cells[3] || '').toLowerCase(),
+          lot: mtNum(cells[H.vol]), entry: mtNum(cells[H.vol + 1]), sl: mtNum(cells[H.sl]), tp: mtNum(cells[H.tp]),
+          close: cells[H.tp + 1], exit: mtNum(cells[H.tp + 2]),
+          commission: mtNum(cells[H.swap - 1]), swap: mtNum(cells[H.swap]), profit: mtNum(cells[H.swap + 1]),
+        });
+      } else if (mode === 'deal' && cells.length > H.bal && (cells[3] || '').toLowerCase() === 'balance') {
+        deals.push({ time: cells[0], id: cells[1], amount: mtNum(cells[H.bal - 1]), comment: cells[cells.length - 1] || '' });
+      }
+    }
+    return {
+      currency,
+      pos: pos.filter(p => /^\d+$/.test(p.id) && MT5_DT.test(p.close) && p.profit != null && (p.type === 'buy' || p.type === 'sell')),
+      deals: deals.filter(d => /^\d+$/.test(d.id) && d.amount),
+    };
+  }
+
+  async function readMt5File(file) {
+    if (!file) return;
+    if (file.size > 30 * 1024 * 1024) return toast('ไฟล์ใหญ่เกินไป');
+    try {
+      const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf);
+      const enc = u8[0] === 0xFF && u8[1] === 0xFE ? 'utf-16le' : u8[0] === 0xFE && u8[1] === 0xFF ? 'utf-16be' : 'utf-8';
+      const parsed = parseMt5(new TextDecoder(enc).decode(buf));
+      if (!parsed.pos.length && !parsed.deals.length) return toast('ไม่พบข้อมูลในไฟล์ (ต้องเป็นไฟล์ Report แบบ HTML จาก MT5)', 5000);
+      mt5 = parsed;
+      openMt5Preview();
+    } catch (err) { console.error(err); toast('อ่านไฟล์ไม่ได้: ' + errMsg(err), 5000); }
+  }
+
+  function buildMt5(off, acc) {
+    const k = mt5.currency === 'USC' ? 0.01 : 1; // บัญชี Cent → แปลงเป็น USD
+    const have = new Set([...S.trades, ...S.pnl, ...S.cash].map(x => x.id));
+    const near = (a, b) => a != null && b != null && Math.abs(a - b) <= Math.abs(b) * 0.0003;
+    const base = Date.now();
+    const trades = [], byClose = {};
+    mt5.pos.forEach((p, i) => {
+      const o = mtShift(p.open, off), c = mtShift(p.close, off);
+      const result = near(p.exit, p.tp) ? 'tp' : near(p.exit, p.sl) ? (near(p.sl, p.entry) ? 'be' : 'sl') : p.profit === 0 ? 'be' : 'manual';
+      const rec = cleanTrade({
+        id: 'mt5-' + p.id, mt5Id: p.id, accountId: acc, date: o.date, time: o.time, symbol: normSym(p.symbol), side: p.type,
+        entry: p.entry, sl: p.sl || null, tp: p.tp || null, exit: p.exit, lot: p.lot, result,
+        pnl: round2(p.profit * k), commission: p.commission ? round2(-p.commission * k) : null, swap: p.swap ? round2(p.swap * k) : null,
+        currency: 'USD', rate: S.settings.rate, note: '', link: '', imageIds: [], setups: [], createdAt: base + i, updatedAt: base + i,
+      });
+      if (!rec) return;
+      const g = byClose[c.date] || (byClose[c.date] = { net: 0, n: 0 });
+      g.net += tradeNet(rec); g.n++;
+      if (!have.has(rec.id)) trades.push(rec);
+    });
+    const dupTrades = mt5.pos.length - trades.length;
+    // รายวัน: สร้างเฉพาะวันที่ยังไม่มีรายการของบัญชีนี้
+    const recorded = new Set(S.pnl.filter(p => p.accountId === acc).map(p => p.date));
+    const daily = [], skippedDays = [];
+    for (const [date, g] of Object.entries(byClose).sort()) {
+      if (recorded.has(date)) { skippedDays.push(date); continue; }
+      daily.push(cleanPnl({
+        id: `mt5d-${acc}-${date}`, accountId: acc, date, time: '', currency: 'USD', amount: round2(g.net), rate: S.settings.rate,
+        trades: g.n, note: `นำเข้าจาก MT5 (${g.n} ออเดอร์)`, imageIds: [], createdAt: base, updatedAt: base,
+      }));
+    }
+    const cash = [];
+    mt5.deals.forEach((d, i) => {
+      const t = mtShift(d.time, off);
+      const rec = cleanCash({
+        id: 'mt5c-' + d.id, accountId: acc, date: t.date, type: d.amount > 0 ? 'deposit' : 'withdraw', currency: 'USD',
+        amount: round2(Math.abs(d.amount * k)), rate: S.settings.rate, note: ('MT5 ' + d.comment).slice(0, 60), createdAt: base + i, updatedAt: base + i,
+      });
+      if (rec && !have.has(rec.id)) cash.push(rec);
+    });
+    const dates = mt5.pos.map(p => mtShift(p.open, off).date).sort();
+    return { trades, dupTrades, daily, skippedDays, cash, dupCash: mt5.deals.length - cash.length, from: dates[0], to: dates[dates.length - 1] };
+  }
+
+  function openMt5Preview() {
+    const offs = []; for (let h = -12; h <= 12; h++) offs.push(h);
+    openModal(`
+      <h2>📥 นำเข้าจาก MT5</h2>
+      <form id="mt5Form" novalidate>
+        <p class="small">พบในไฟล์: <b>${mt5.pos.length}</b> ออเดอร์ · ฝาก/ถอน <b>${mt5.deals.length}</b> รายการ · บัญชี ${esc(mt5.currency)}${mt5.currency === 'USC' ? ' (Cent → แปลงเป็น USD ให้)' : ''}</p>
+        ${S.accounts.length > 1 ? `<label>นำเข้าไปที่บัญชี<select name="accountId">${S.accounts.map(a => `<option value="${esc(a.id)}" ${a.id === defaultAcc() ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>`
+          : `<input type="hidden" name="accountId" value="${esc(S.accounts[0].id)}">`}
+        <label>แปลงเวลาเซิร์ฟเวอร์เป็นเวลาไทย
+          <select name="off">${offs.map(h => `<option value="${h}" ${h === 7 ? 'selected' : ''}>${h >= 0 ? '+' : ''}${h} ชม.${h === 7 ? ' (Exness GMT+0 → ไทย ✓ แนะนำ)' : ''}</option>`).join('')}</select></label>
+        <label class="check"><input type="checkbox" name="doTrades" checked> ออเดอร์ <span class="muted" id="mtTrades"></span></label>
+        <label class="check"><input type="checkbox" name="doDaily" checked> กำไร/ขาดทุนรายวัน <span class="muted" id="mtDaily"></span></label>
+        <label class="check"><input type="checkbox" name="doCash"> ฝาก/ถอน <span class="muted" id="mtCash"></span></label>
+        <div id="mt5Warn"></div>
+        <div class="rr-info" id="mt5Prev"></div>
+        <div class="actions"><span class="grow"></span>
+          <button type="button" class="btn" data-act="close">ยกเลิก</button>
+          <button type="button" class="btn primary" data-act="mt5-go">นำเข้า</button></div>
+      </form>`);
+    // ติ๊กฝาก/ถอนให้อัตโนมัติ เฉพาะเมื่อบัญชียังไม่มีฝาก/ถอนที่ลงเอง (กันยอดซ้ำ)
+    const f = $('#mt5Form');
+    f.elements.doCash.checked = !S.cash.some(c => c.accountId === f.elements.accountId.value && !c.id.startsWith('mt5c-'));
+    drawMt5Preview();
+  }
+
+  function drawMt5Preview() {
+    const f = $('#mt5Form'); if (!f || !mt5) return;
+    const acc = f.elements.accountId.value, b = buildMt5(+f.elements.off.value, acc);
+    $('#mtTrades').textContent = `(ใหม่ ${b.trades.length}${b.dupTrades ? ` · มีอยู่แล้ว ${b.dupTrades}` : ''})`;
+    $('#mtDaily').textContent = `(สร้าง ${b.daily.length} วัน${b.skippedDays.length ? ` · ข้าม ${b.skippedDays.length} วันที่บันทึกไว้แล้ว` : ''})`;
+    $('#mtCash').textContent = `(ใหม่ ${b.cash.length}${b.dupCash ? ` · มีอยู่แล้ว ${b.dupCash}` : ''})`;
+    const manualCash = S.cash.some(c => c.accountId === acc && !c.id.startsWith('mt5c-'));
+    $('#mt5Warn').innerHTML = manualCash && b.cash.length
+      ? '<div class="alert warn small">⚠️ บัญชีนี้มีฝาก/ถอนที่ลงเองไว้แล้ว ถ้าติ๊ก "ฝาก/ถอน" ยอดอาจซ้ำ — แนะนำให้ไม่ติ๊ก หรือลบรายการที่ลงเองก่อน</div>' : '';
+    const dSum = sum(b.daily.map(d => d.amount));
+    $('#mt5Prev').innerHTML = `ช่วงวันที่ ${b.from ? `${fmtDate(b.from)} – ${fmtDate(b.to)}` : '-'}
+      ${b.daily.length ? `<div>กำไรสุทธิรวมของวันที่จะสร้าง: <b class="${cls(dSum)}">${fmtMoney(dSum, 'USD', true)}</b></div>` : ''}
+      ${b.skippedDays.length ? `<div class="muted small">วันที่ข้าม (มีรายการอยู่แล้ว): ${b.skippedDays.slice(0, 6).map(fmtShort).join(', ')}${b.skippedDays.length > 6 ? ' …' : ''}</div>` : ''}`;
+  }
+
+  async function doMt5Import(btn) {
+    const f = $('#mt5Form'); if (!f || !mt5) return;
+    const b = buildMt5(+f.elements.off.value, f.elements.accountId.value);
+    const jobs = [
+      ['trades', f.elements.doTrades.checked ? b.trades : []],
+      ['pnl', f.elements.doDaily.checked ? b.daily : []],
+      ['cash', f.elements.doCash.checked ? b.cash : []],
+    ].filter(([, l]) => l.length);
+    if (!jobs.length) return toast('ไม่มีรายการใหม่ให้นำเข้า');
+    const total = sum(jobs.map(([, l]) => l.length));
+    let done = 0;
+    const ok = await runBusy(btn, 'กำลังนำเข้า...', async () => {
+      for (const [col, list] of jobs) {
+        if (typeof store.putMany === 'function') await store.putMany(col, list, n => toast(`กำลังนำเข้า ${done + n}/${total}...`));
+        else for (const r of list) await store.put(col, r); // กันกรณี store.js เวอร์ชันเก่าค้างแคช
+        done += list.length;
+        for (const r of list) upsert(S[col], r);
+      }
+    });
+    if (!ok) return;
+    mt5 = null;
+    finish(`นำเข้าแล้ว: ${jobs.map(([col, l]) => `${{ trades: 'ออเดอร์', pnl: 'รายวัน', cash: 'ฝาก/ถอน' }[col]} ${l.length}`).join(', ')} ✓`);
   }
 
   // =====================================================================
@@ -1740,7 +2205,40 @@
         $$('button', box).forEach(b => b.classList.toggle('on', +b.dataset.v <= nv));
         break;
       }
-      case 'pick-sym': { const f = $('#tradeForm'); if (f) f.elements.symbol.value = t.dataset.v; break; }
+      case 'pick-sym': { const f = $('#tradeForm') || $('#calcForm'); if (f) { f.elements.symbol.value = t.dataset.v; updateRR(); updateLot(); } break; }
+      case 'pm': { const f = t.closest('form'), inp = f && f.elements[t.dataset.for]; if (inp && inp.value.trim() !== '') { inp.value = String(-(+inp.value)); updateRR(); } break; }
+      case 'lc-use': {
+        const r = lotFromForm();
+        if (!r || r.err) { toast(r ? r.err : 'ข้อมูลไม่ครบ'); break; }
+        $('#tradeForm').elements.lot.value = r.lot.toFixed(2);
+        $('#lotCalc').open = false; toast(`ใส่ Lot ${r.lot.toFixed(2)} แล้ว ✓`); break;
+      }
+      case 'lc-to-trade': {
+        const f = $('#calcForm'), r = lotFromForm();
+        const g = n => { const v = f.elements[n].value.trim(); return v === '' || !Number.isFinite(+v) ? null : +v; };
+        const sym = normSym(f.elements.symbol.value);
+        const side = g('entry') != null && g('sl') != null ? (g('sl') < g('entry') ? 'buy' : 'sell') : 'buy';
+        openTradeForm(null, null, { symbol: sym, side, entry: g('entry'), sl: g('sl'), tp: g('tp'), lot: r && !r.err ? r.lot : null });
+        break;
+      }
+      case 'open-calc': openCalc(); break;
+      case 'review': openReview(+t.dataset.i); break;
+      case 'rv-prev': moveReview(-1); break;
+      case 'rv-next': moveReview(1); break;
+      case 'rv-close': closeReview(); break;
+      case 'rv-edit': { const tr = S.trades.find(x => x.id === id); closeReview('replace'); if (tr) openTradeForm(tr); break; }
+      case 'tview':
+        tradeView = t.dataset.v;
+        $$('[data-act=tview]').forEach(b => b.classList.toggle('active', b === t));
+        renderTradesBody(); break;
+      case 'mt5-import': $('#mt5File').click(); break;
+      case 'mt5-go': doMt5Import(t); break;
+      case 'rm-contract': { const c = { ...S.settings.contracts }; delete c[t.dataset.v]; S.settings.contracts = c; saveSettings(); render(); break; }
+      case 'add-contract': {
+        const sym = normSym($('#ctSym').value), size = posNum($('#ctSize').value), q = $('#ctQ').value;
+        if (!sym || !size) return toast('ใส่คู่เงินและขนาดสัญญา');
+        S.settings.contracts = { ...S.settings.contracts, [sym]: { size, q } }; saveSettings(); render(); toast(`เพิ่ม ${sym} แล้ว ✓`); break;
+      }
       case 'view-img': showImage(t.src); break;
       case 'rm-img':
         formImgs = formImgs.filter(i => { if (i.id === id && !i.isNew) removedImgs.push(id); return i.id !== id; });
@@ -1826,6 +2324,13 @@
     if (id === 'pq') { pnlQuery = e.target.value; renderPnlBody(); }
     else if (id === 'tq') { tradeQuery = e.target.value; renderTradesBody(); }
     else if (e.target.closest('#tradeForm')) updateRR();
+    else if (e.target.closest('#calcForm')) updateLot();
+    else if (e.target.closest('#mt5Form')) drawMt5Preview();
+    if (id === 'lcRisk' || id === 'lcMode') {
+      if (posNum($('#lcRisk').value)) P.riskVal = +$('#lcRisk').value;
+      P.riskMode = $('#lcMode').value === 'usd' ? 'usd' : 'pct';
+      savePrefs();
+    }
   });
 
   document.addEventListener('change', e => {
@@ -1835,6 +2340,9 @@
     else if (id === 'accountSel') { P.account = e.target.value; savePrefs(); render(); }
     else if (id === 'tfSetup') { tradeSetup = e.target.value; renderTradesBody(); }
     else if (id === 'tfSym') { tradeSym = e.target.value; renderTradesBody(); }
+    else if (id === 'tfSess') { tradeSess = e.target.value; renderTradesBody(); }
+    else if (id === 'tfOut') { tradeOut = e.target.value; renderTradesBody(); }
+    else if (id === 'mt5File') { readMt5File(e.target.files[0]); e.target.value = ''; }
     else if (id === 'pinAfter') {
       const c = pinCfg(); if (c) { c.after = +e.target.value; localStorage.setItem(PIN_KEY, JSON.stringify(c)); toast('บันทึกแล้ว ✓'); }
     }
@@ -1853,6 +2361,12 @@
       else if (e.key === 'Backspace') { pinState.buf = pinState.buf.slice(0, -1); drawPin(''); e.preventDefault(); }
       else if (e.key === 'Enter' && !pinState.auto && pinState.buf.length >= 4) pinSubmit();
       else if (e.key === 'Escape' && pinState.cancel) closePin();
+      return;
+    }
+    if (review && !dialogOpen()) {
+      if (e.key === 'ArrowLeft') { moveReview(-1); e.preventDefault(); }
+      else if (e.key === 'ArrowRight') { moveReview(1); e.preventDefault(); }
+      else if (e.key === 'Escape') closeReview();
       return;
     }
     if (e.key !== 'Escape') return;

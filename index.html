@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=2.3">
 </head>
 <body>
 
@@ -58,6 +58,16 @@
   <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
   <div id="dialog" class="modal dialog hidden"><div class="sheet small" id="dialogBox"></div></div>
   <div id="viewer" class="viewer hidden"><img alt=""></div>
+  <div id="review" class="review hidden">
+    <div class="rv-top"><span id="rvCount"></span><button class="rv-x" data-act="rv-close" aria-label="ปิด">✕</button></div>
+    <div class="rv-stage">
+      <img id="rvImg" alt="">
+      <div id="rvLoading" class="rv-loading">กำลังโหลด...</div>
+      <button class="rv-nav prev" data-act="rv-prev" aria-label="ก่อนหน้า">‹</button>
+      <button class="rv-nav next" data-act="rv-next" aria-label="ถัดไป">›</button>
+    </div>
+    <div class="rv-info" id="rvInfo"></div>
+  </div>
   <div id="lock" class="lock hidden"></div>
   <div id="toast" class="toast"></div>
 
@@ -66,7 +76,8 @@
   <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore-compat.js"></script>
   <script src="js/config.js"></script>
-  <script src="js/store.js"></script>
-  <script src="js/app.js"></script>
+  <!-- ?v= ต้องเปลี่ยนทุกครั้งที่อัปเดต เพื่อให้เบราว์เซอร์โหลดไฟล์ใหม่พร้อมกันทั้งชุด -->
+  <script src="js/store.js?v=2.3"></script>
+  <script src="js/app.js?v=2.3"></script>
 </body>
 </html>

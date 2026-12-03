@@ -42,6 +42,8 @@
     async get(col, id) { return (await this._run(col, 'readonly', os => os.get(id))) || null; }
     async put(col, obj) { await this._run(col, 'readwrite', os => os.put(obj)); return obj; }
     remove(col, id) { return this._run(col, 'readwrite', os => os.delete(id)); }
+    // บันทึกหลายรายการใน transaction เดียว (ทั้งหมดสำเร็จ หรือไม่สำเร็จเลย)
+    putMany(col, list) { return this._run(col, 'readwrite', os => { let r = null; for (const o of list) r = os.put(o); return r; }); }
   }
 
   // รอการเขียนขึ้นเซิร์ฟเวอร์ไม่เกิน 4 วินาที (ถ้าออฟไลน์ Firestore เก็บคิวไว้และส่งเองเมื่อออนไลน์)
@@ -90,6 +92,16 @@
     async get(col, id) { const d = await this._col(col).doc(id).get(); return d.exists ? d.data() : null; }
     async put(col, obj) { await settle(this._col(col).doc(obj.id).set(obj)); return obj; }
     remove(col, id) { return settle(this._col(col).doc(id).delete()); }
+    // บันทึกหลายรายการด้วย batch (Firestore จำกัด 500 ต่อ batch → ใช้ทีละ 400)
+    async putMany(col, list, onProgress) {
+      const ref = this._col(col);
+      for (let i = 0; i < list.length; i += 400) {
+        const b = this.fs.batch();
+        for (const o of list.slice(i, i + 400)) b.set(ref.doc(o.id), o);
+        await settle(b.commit());
+        if (onProgress) onProgress(Math.min(i + 400, list.length));
+      }
+    }
     // ฟังการเปลี่ยนแปลงแบบเรียลไทม์ (ข้อมูลจากอีกเครื่องจะเด้งมาเอง) คืนค่าเป็นฟังก์ชันยกเลิก
     watch(col, onData, onError) {
       return this._col(col).onSnapshot(s => onData(s.docs.map(d => d.data())), onError);

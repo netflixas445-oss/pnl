@@ -337,19 +337,24 @@
     $('#viewer').classList.add('hidden'); $('#viewer img').removeAttribute('src');
     if (!fromPop && history.state && history.state.viewer) goBack();
   }
-  let dialogResolve = null;
+  let dialogResolve = null, dialogPushed = false;
   function confirmBox(msg, ok = 'ยืนยัน') {
+    if (dialogResolve) closeDialog(false); // กันกล่องซ้อน
     return new Promise(res => {
       $('#dialogBox').innerHTML = `<p class="confirm-msg">${esc(msg)}</p>
         <div class="actions"><span class="grow"></span><button class="btn" id="cNo">ยกเลิก</button><button class="btn danger" id="cYes">${esc(ok)}</button></div>`;
       $('#dialog').classList.remove('hidden');
       dialogResolve = res;
+      // ถ้าไม่มีหน้าต่างอื่นเปิดอยู่ ให้ปุ่ม Back ปิดกล่องนี้ (ไม่ใช่ออกจากแอป)
+      dialogPushed = !modalOpen() && !(history.state && history.state.modal);
+      if (dialogPushed) history.pushState({ modal: 1, dlg: 1 }, '');
       $('#cNo').onclick = () => closeDialog(false);
       $('#cYes').onclick = () => closeDialog(true);
     });
   }
-  function closeDialog(v) {
+  function closeDialog(v, fromPop = false) {
     $('#dialog').classList.add('hidden');
+    if (dialogPushed) { dialogPushed = false; if (!fromPop && history.state && history.state.dlg) goBack(); }
     const r = dialogResolve; dialogResolve = null;
     if (r) r(v);
   }
@@ -370,7 +375,12 @@
     if (skipPop) { skipPop--; return; }
     if (viewerOpen()) { hideViewer(true); return; }
     if (review) { closeReview('none'); return; }
-    if (dialogOpen()) { closeDialog(false); history.pushState({ modal: 1 }, ''); return; }
+    if (dialogOpen()) {
+      const standalone = dialogPushed;
+      closeDialog(false, true);
+      if (!standalone) history.pushState({ modal: 1 }, ''); // กล่องซ้อนบนหน้าต่าง → คงหน้าต่างไว้
+      return;
+    }
     if (modalOpen()) {
       if (busy) { history.pushState({ modal: 1 }, ''); return; }
       closeModal(true);
@@ -446,11 +456,12 @@
     const cashByDay = {};
     for (const c of cash) cashByDay[c.date] = (cashByDay[c.date] || 0) + cashVal(c);
     const allDates = [...new Set([...Object.keys(byDay), ...Object.keys(cashByDay)])].sort();
-    let net = 0, cum = 0, peak = 0, maxDD = 0, maxDDp = 0, ddNow = 0, ddNowP = 0;
+    // % คิดเทียบกับขนาดพอร์ต ณ จุดสูงสุดครั้งล่าสุด (การถอนเงินหลังจากนั้นจึงไม่ทำให้ % เพี้ยน)
+    let net = 0, cum = 0, peak = 0, peakBase = 0, maxDD = 0, maxDDp = 0, ddNow = 0, ddNowP = 0;
     for (const d of allDates) {
       net += cashByDay[d] || 0; cum += byDay[d] || 0;
-      if (cum > peak) peak = cum;
-      const dd = peak - cum, base = net + peak, p = base > 0 ? (dd / base) * 100 : 0;
+      if (cum >= peak) { peak = cum; peakBase = net + cum; }
+      const dd = peak - cum, p = peakBase > 0 ? Math.min(100, (dd / peakBase) * 100) : 0;
       if (dd > maxDD) maxDD = dd;
       if (p > maxDDp) maxDDp = p;
       ddNow = dd; ddNowP = p;
@@ -1173,7 +1184,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.4</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.5</p>`;
   }
 
   // =====================================================================
@@ -1432,7 +1443,7 @@
       <div class="menu-list">
         <button class="menu-btn" data-act="add-pnl"><span>📈</span><div><b>กำไร/ขาดทุนรายวัน</b><small>ยอดรวมของวัน (นับเข้าพอร์ต)</small></div></button>
         <button class="menu-btn" data-act="add-trade"><span>🎯</span><div><b>ออเดอร์</b><small>เก็บรูป จุดเข้า/SL/TP ไว้ทบทวน</small></div></button>
-        <button class="menu-btn" data-act="add-cash"><span>💰</span><div><b>ฝาก/ถอน</b><small>เงินเข้า-ออกพอร์ต</small></div></button>
+        <button class="menu-btn" data-act="add-cash-thb"><span>🏦</span><div><b>ฝาก/ถอนเงินบาท</b><small>ยอดโอนจริงจากธนาคาร (ฝั่ง USD มาจาก MT5)</small></div></button>
         <button class="menu-btn" data-act="open-calc"><span>🧮</span><div><b>คำนวณ Lot</b><small>จากยอดพอร์ต, % ความเสี่ยง และ SL</small></div></button>
       </div>
       <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ยกเลิก</button></div>`);
@@ -2181,6 +2192,7 @@
       case 'add-pnl': openPnlForm(); break;
       case 'add-trade': openTradeForm(); break;
       case 'add-cash': openCashForm(); break;
+      case 'add-cash-thb': cashView = 'THB'; openCashForm(); break;
       case 'add-on': openPnlForm(null, t.dataset.date); break;
       case 'add-trade-on': openTradeForm(null, t.dataset.date); break;
       case 'edit-pnl': { const p = S.pnl.find(x => x.id === id); p ? openPnlForm(p) : toast('ไม่พบรายการ'); break; }
@@ -2456,7 +2468,7 @@
         await store.init();
         if (store.redirectError) { const m = authMsg(store.redirectError); if (m) toast(m, 5000); }
         store.onAuth(async u => {
-          stopWatch(); closeModal(); imgCache.clear();
+          stopWatch(); closeModal(); closeReview('none'); hideViewer(true); imgCache.clear();
           if (!u) { locked = false; closePin(); show('login'); return; }
           show('loading');
           try { await startCloud(); showApp(); }

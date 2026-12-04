@@ -491,4 +491,7 @@ details.guide p { font-size: 14px; line-height: 1.6; margin: 8px 0; }
 .na-bar .na-info { flex: 1; }
 .na-bar a { color: var(--accent); margin-left: 4px; }
 .na-bar .btn { flex-shrink: 0; }
+/* แถบเตือนไม่บังแถบหัวแอป */
+body.has-na #app { padding-top: 64px; }
+body.has-na .topbar { top: 64px; }
 

@@ -1270,7 +1270,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.17</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.18</p>`;
   }
 
   // =====================================================================
@@ -2677,11 +2677,13 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   let newsView = 'ai';          // 'ai' | 'table' | 'guide'
   let newsWeek = '';            // วันจันทร์ของสัปดาห์ที่ดู (YYYY-MM-DD)
   let newsDay = '';             // วันที่เลือก ('' = ทั้งสัปดาห์)
+  let newsAuto = null;          // สัปดาห์/วันที่ระบบเลือกให้อัตโนมัติล่าสุด (เปิดแอปค้างข้ามวัน → เลื่อนตาม)
   const mondayOf = d => { const [y, m, dd] = d.split('-').map(Number); const x = new Date(y, m - 1, dd); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return dstr(x); };
   // เลือกวันเริ่มต้นของสัปดาห์: ถ้าเป็นสัปดาห์นี้และวันนี้เป็นวันทำการ → วันนี้ ไม่งั้น → ทั้งสัปดาห์
   const newsDefaultDay = mon => { const t = today(); return mondayOf(t) === mon && t <= addDays(mon, 4) ? t : ''; };
   const wdOf = d => TH_WD[new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)).getDay()].replace('.', '');
   const newsId = mon => `news-${mon}`;
+  function newsAutoSet() { newsWeek = mondayOf(today()); newsDay = newsDefaultDay(newsWeek); newsAuto = { mon: newsWeek, day: newsDay }; }
   const DIRS = { up: ['ทองขึ้น ▲', 'pos'], down: ['ทองลง ▼', 'neg'], flat: ['ทรงตัว', ''] };
 
   // ทำความสะอาดข้อมูลข่าวจาก AI (กันรูปแบบเพี้ยน/โค้ดแปลกปลอม)
@@ -2710,7 +2712,10 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     return { summary: s(j && j.summary, 800), events: evs, days };
   }
   // ตัวเลขแรกในข้อความ เช่น "7.739M" → 7.739, "-0.2%" → -0.2
-  const firstNum = v => { const m = String(v || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? +m[0] : null; };
+  const firstNum = v => {
+    const m = String(v || '').replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)\s*([KMBT])?/i);
+    return m ? +m[1] * ({ K: 1e3, M: 1e6, B: 1e9, T: 1e12 }[(m[2] || '').toUpperCase()] || 1) : null;
+  };
   // ทิศทางทองจากผลจริง: ใช้ผลที่ AI สรุปก่อน ไม่งั้นเทียบผลจริงกับคาดการณ์ตามกรณี สูง/ต่ำกว่าคาด
   function newsGoldDir(ev) {
     if (ev.result && ev.result.dir) return ev.result.dir;
@@ -2724,14 +2729,18 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     try { return cleanNews(JSON.parse(r.text)); } catch { return null; }
   }
   // ออเดอร์ของผู้ใช้ช่วง ±60 นาทีรอบเวลาข่าว (เวลาไทย)
-  const toMin = t => (t ? +t.slice(0, 2) * 60 + +t.slice(3, 5) : null);
+  // เทียบเป็นเวลาจริง (ข้ามเที่ยงคืนได้ เช่น ข่าวเฟด 01:00 กับออเดอร์ 23:30 ของเมื่อวาน)
+  const thTs = (d, t) => Date.parse(`${d}T${t}:00+07:00`);
   function tradesNearNews(ev, realOnly = false) {
-    const em = toMin(ev.time); if (em == null) return [];
-    return S.trades.filter(t => inAcc(t) && isUSD(t) && t.date === ev.date && t.time && Math.abs(toMin(t.time) - em) <= 60 && (!realOnly || t.kind === 'real')).sort(byTime);
+    if (!ev.time) return [];
+    const em = thTs(ev.date, ev.time), d0 = addDays(ev.date, -1), d1 = addDays(ev.date, 1);
+    return S.trades.filter(t => inAcc(t) && isUSD(t) && t.time && t.date >= d0 && t.date <= d1 && Math.abs(thTs(t.date, t.time) - em) <= 3600000 && (!realOnly || t.kind === 'real'))
+      .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   }
 
   function renderNews(reload = true) {
-    if (!newsWeek) { newsWeek = mondayOf(today()); newsDay = newsDefaultDay(newsWeek); }
+    // ยังไม่เคยเลือก หรือยังอยู่ที่ค่าอัตโนมัติเดิมแต่ข้ามวัน/สัปดาห์แล้ว → เลือกวันนี้ใหม่ (ถ้าผู้ใช้เลือกเองไว้ จะไม่ยุ่ง)
+    if (!newsWeek || (newsAuto && newsWeek === newsAuto.mon && newsDay === newsAuto.day && (newsAuto.mon !== mondayOf(today()) || newsAuto.day !== newsDefaultDay(newsAuto.mon)))) newsAutoSet();
     if (!['ai', 'table', 'guide'].includes(newsView)) newsView = 'ai';
     $('#view').innerHTML = `
       <div class="seg wide news-tabs">
@@ -2830,7 +2839,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     const list = tradesNearNews(ev); if (!list.length) return '';
     const real = list.filter(t => t.kind === 'real'), net = sum(real.map(tradeVal));
     return `<div class="news-trades"><div class="small"><b>🎯 ออเดอร์ของคุณช่วงข่าวนี้ (±1 ชม.)</b> · ${list.length} ออเดอร์${real.length ? ` · จริง <b class="${cls(net)}">${fmtMoney(net, 'USD', true)}</b>` : ''}${real.length < list.length ? ' · 🧪 ไม่นับรวม' : ''}</div>
-      ${list.map(t => `<button class="news-trade" data-act="edit-trade" data-id="${esc(t.id)}">🕐 ${t.time} ${esc(t.symbol)} <span class="side ${t.side}">${t.side.toUpperCase()}</span>
+      ${list.map(t => `<button class="news-trade" data-act="edit-trade" data-id="${esc(t.id)}">🕐 ${t.date !== ev.date ? fmtShort(t.date) + ' ' : ''}${t.time} ${esc(t.symbol)} <span class="side ${t.side}">${t.side.toUpperCase()}</span>
         ${t.kind === 'test' ? '<span class="kind-test">🧪</span>' : ''} <b class="${cls(tradeNet(t) || 0)}">${tradeNet(t) == null ? '-' : fmtMoney(tradeNet(t), t.currency, true)}</b></button>`).join('')}</div>`;
   }
 
@@ -2987,7 +2996,12 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
       const a = text.indexOf('{'), z = text.lastIndexOf('}');
       let raw;
       try { raw = JSON.parse(text.slice(a, z + 1)); if (!raw || typeof raw !== 'object') throw 0; } catch { throw new Error('อ่านผลลัพธ์จาก AI ไม่ได้ ลองกดอัปเดตใหม่อีกครั้ง'); }
-      const prev = newsData(mon) || { summary: '', events: [], days: {} };
+      // อ่านข้อมูลล่าสุดจากที่เก็บ (เผื่ออีกเครื่องเพิ่งอัปเดต) แล้วค่อยรวม → ไม่ทับงานของอีกเครื่อง
+      let old = newsReport(mon) || null;
+      try { old = cleanReport(await store.get('reports', newsId(mon))); } catch { /* ใช้ข้อมูลที่โหลดไว้ */ }
+      let prev = null;
+      if (old) { try { prev = cleanNews(JSON.parse(old.text)); } catch { /* ignore */ } }
+      prev = prev || { summary: '', events: [], days: {} };
       let data, got;
       if (day) {
         // รวมเข้าสัปดาห์: แทนที่เฉพาะข่าวของวันนั้น (ถ้า AI ไม่เจออะไรเลย เก็บของเดิมไว้)
@@ -3001,7 +3015,6 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
         if (!data.events.length) throw new Error('AI ไม่พบข่าวในสัปดาห์นี้ ลองใหม่อีกครั้ง');
         got = data.events.length;
       }
-      const old = newsReport(mon);
       const rep = {
         id: newsId(mon), kind: 'news', title: `ข่าวทอง ${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}`, from: mon, to: addDays(mon, 6),
         model, text: JSON.stringify(data), inTok: (old ? old.inTok : 0) + inTok, outTok: (old ? old.outTok : 0) + outTok,
@@ -3035,7 +3048,7 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
   let naEvents = [], naTimer = null, naTick = null, naWake = null, naWait = false, naAudio = null, naCur = null;
   const naDismissed = new Set();
   const evTs = e => (e.time ? Date.parse(`${e.date}T${e.time}:00+07:00`) : NaN); // เวลาข่าวเป็นเวลาไทยเสมอ
-  const evKey = e => `${e.date} ${e.time} ${e.titleEn || e.title}`;
+  const evKey = e => `${e.date} ${e.time}`; // ข่าวที่ออกเวลาเดียวกันเตือนรวมครั้งเดียว และไม่เตือนซ้ำแม้ AI เปลี่ยนชื่อข่าว
   const parseLeads = v => [...new Set(String(v || '').split(/[^\d]+/).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 180))].sort((a, b) => b - a).slice(0, 4);
   const naList = () => (P.nAlert.on ? naEvents.filter(e => (P.nAlert.all || e.importance === 'high') && Number.isFinite(evTs(e))) : []);
   const naFiredGet = () => { try { return JSON.parse(localStorage.getItem(NA_FIRED)) || {}; } catch { return {}; } };
@@ -3062,59 +3075,83 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
     naLoad();
   }
 
+  // รวมข่าวที่ออกเวลาเดียวกันเป็นกลุ่มเดียว เรียงตามเวลา
+  function naGroups() {
+    const m = new Map();
+    for (const e of naList()) { const k = evKey(e); if (!m.has(k)) m.set(k, { k, ts: evTs(e), evs: [] }); m.get(k).evs.push(e); }
+    return [...m.values()].sort((a, b) => a.ts - b.ts);
+  }
+  const grpTitle = g => g.evs.map(e => e.title || e.titleEn).join(' · ');
+  const grpHigh = g => g.evs.some(e => e.importance === 'high');
+
   function naCheck() {
-    const now = Date.now(), list = naList(), leads = P.nAlert.leads;
-    if (list.length && leads.length) {
+    const now = Date.now(), groups = naGroups(), leads = P.nAlert.leads;
+    if (groups.length && leads.length) {
       const fired = naFiredGet(); let dirty = false;
-      for (const e of list) {
-        const ts = evTs(e), k = evKey(e), last = +fired[k] || 0;
+      for (const g of groups) {
+        const last = +fired[g.k] || 0;
         // เตือนเมื่อผ่านจุดเตือนจุดใดจุดหนึ่ง "หลัง" การเตือนครั้งล่าสุดของข่าวนี้
         // (หลายจุดถึงพร้อมกัน เช่นเพิ่งเปิดแอป หรือเพิ่มนาทีใหม่ → เตือนครั้งเดียว ไม่ซ้ำ)
-        if (leads.some(L => now >= ts - L * 60000 && now < ts && last < ts - L * 60000)) { fired[k] = now; dirty = true; naFire(e, ts); }
+        if (leads.some(L => now >= g.ts - L * 60000 && now < g.ts && last < g.ts - L * 60000)) { fired[g.k] = now; dirty = true; naFire(g); }
       }
-      if (dirty) { for (const k of Object.keys(fired)) if (fired[k] < now - 2 * 86400000) delete fired[k]; naFiredSet(fired); }
+      if (dirty) { for (const k of Object.keys(fired)) if (!(fired[k] >= now - 2 * 86400000)) delete fired[k]; naFiredSet(fired); }
     }
     // แถบเตือน: ข่าวที่ใกล้ที่สุดในช่วง [ก่อนข่าว ตามระยะเตือนที่ไกลสุด, หลังข่าว 3 นาที]
     const maxLead = Math.max(0, ...leads) * 60000;
-    const cur = list.map(e => ({ e, ts: evTs(e) })).filter(x => now >= x.ts - maxLead && now < x.ts + 3 * 60000 && !naDismissed.has(evKey(x.e))).sort((a, b) => a.ts - b.ts)[0];
-    naCur = cur || null;
+    naCur = groups.find(g => now >= g.ts - maxLead && now < g.ts + 3 * 60000 && !naDismissed.has(g.k)) || null;
     naDraw();
     const bar = $('#naBar'); if (bar && tab === 'news') bar.outerHTML = naBarHtml();
   }
 
   // วาดแถบเตือนด้านบน (อยู่เหนือหน้าใส่ PIN)
+  // สร้างปุ่มใหม่เฉพาะเมื่อสถานะเปลี่ยน ส่วนเวลานับถอยหลังแก้แค่ข้อความ (กดปุ่มได้ไม่พลาดระหว่างนับ)
   function naDraw() {
     let el = $('#newsAlert');
-    const next = naWait && !naCur ? naList().map(e => ({ e, ts: evTs(e) })).filter(x => x.ts > Date.now()).sort((a, b) => a.ts - b.ts)[0] : null;
-    if (!naCur && !naWait) { if (el) el.remove(); if (naTick) { clearInterval(naTick); naTick = null; } return; }
-    if (!el) { el = document.createElement('div'); el.id = 'newsAlert'; el.className = 'news-alert'; document.body.appendChild(el); }
     const now = Date.now();
-    if (naCur) {
-      const { e, ts } = naCur, out = now >= ts;
-      el.className = `news-alert ${out ? 'out' : 'soon'}`;
-      el.innerHTML = `<button class="na-main" data-act="na-open" data-d="${e.date}" data-t="${e.time}">
-          <b>${out ? '📢 ข่าวออกแล้ว' : `🔔 อีก ${fmtLeft(ts - now)}`}</b> · ${e.time} น. ${e.importance === 'high' ? '🔥' : ''}<br>
-          <span>${esc(e.title || e.titleEn)}</span> <small>คาด ${esc(e.forecast || '-')} · ก่อน ${esc(e.previous || '-')}</small></button>
-        <button class="na-x" data-act="na-x" data-k="${esc(evKey(e))}" aria-label="ปิด">✕</button>`;
-    } else {
-      el.className = 'news-alert idle';
-      el.innerHTML = `<button class="na-main" data-act="na-wait"><b>🔔 โหมดรอข่าว</b> · จอไม่ดับ ·
-        ${next ? `ถัดไป ${esc(next.e.title || next.e.titleEn)} ${wdOf(next.e.date)} ${next.e.time} น. (อีก ${fmtLeft(next.ts - now)})` : 'ไม่มีข่าวที่ต้องเตือนในสัปดาห์นี้'}
-        <small>· แตะเพื่อปิด</small></button>`;
+    const next = naWait && !naCur ? naGroups().find(g => g.ts > now) : null;
+    if (!naCur && !naWait) {
+      if (el) el.remove();
+      document.body.classList.remove('has-na');
+      if (naTick) { clearInterval(naTick); naTick = null; }
+      return;
     }
+    if (!el) { el = document.createElement('div'); el.id = 'newsAlert'; document.body.appendChild(el); }
+    document.body.classList.add('has-na');
+    const g = naCur || next, out = !!naCur && now >= naCur.ts;
+    const sig = naCur ? `c|${naCur.k}|${out}|${grpTitle(naCur)}` : `w|${next ? next.k + grpTitle(next) : ''}`;
+    const left = naCur ? (out ? '📢 ข่าวออกแล้ว' : `🔔 อีก ${fmtLeft(naCur.ts - now)}`) : next ? `อีก ${fmtLeft(next.ts - now)}` : '';
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      const e0 = g ? g.evs[0] : null;
+      if (naCur) {
+        el.className = `news-alert ${out ? 'out' : 'soon'}`;
+        el.innerHTML = `<button class="na-main" data-act="na-open" data-d="${e0.date}" data-t="${e0.time}">
+            <b class="na-left"></b> · ${e0.time} น. ${grpHigh(naCur) ? '🔥' : ''}<br>
+            <span>${esc(grpTitle(naCur))}</span>${naCur.evs.length === 1 ? ` <small>คาด ${esc(e0.forecast || '-')} · ก่อน ${esc(e0.previous || '-')}</small>` : ''}</button>
+          <button class="na-x" data-act="na-x" data-k="${esc(naCur.k)}" aria-label="ปิด">✕</button>`;
+      } else {
+        el.className = 'news-alert idle';
+        el.innerHTML = `<button class="na-main" data-act="na-wait"><b>🔔 โหมดรอข่าว</b> · จอไม่ดับ ·
+          ${next ? `ถัดไป ${esc(grpTitle(next))} ${wdOf(e0.date)} ${e0.time} น. (<span class="na-left"></span>)` : 'ไม่มีข่าวที่ต้องเตือนในสัปดาห์นี้'}
+          <small>· แตะเพื่อปิด</small></button>`;
+      }
+    }
+    const l = el.querySelector('.na-left'); if (l && l.textContent !== left) l.textContent = left;
     if (!naTick) naTick = setInterval(naDraw, 1000);
   }
 
   // เตือน: เสียง + สั่น + ป๊อปอัปแจ้งเตือน
-  function naFire(e, ts) {
-    const mins = Math.max(1, Math.round((ts - Date.now()) / 60000));
+  function naFire(g) {
+    const mins = Math.max(1, Math.round((g.ts - Date.now()) / 60000)), e0 = g.evs[0];
     if (P.nAlert.sound) naBeep();
     try { if (navigator.vibrate) navigator.vibrate([500, 200, 500, 200, 500]); } catch { /* ignore */ }
     if (P.nAlert.notif && 'Notification' in window && Notification.permission === 'granted') {
-      const title = `🔔 อีก ${mins} นาที: ${e.title || e.titleEn}`;
-      const opt = { body: `${e.time} น. · คาด ${e.forecast || '-'} · ครั้งก่อน ${e.previous || '-'}`, tag: 'news-' + evKey(e), renotify: true, icon: 'icons/icon-192.png', vibrate: [500, 200, 500] };
-      const sw = navigator.serviceWorker && navigator.serviceWorker.controller ? navigator.serviceWorker.ready : null;
-      (sw ? sw.then(reg => reg.showNotification(title, opt)) : Promise.reject()).catch(() => { try { new Notification(title, opt); } catch { /* Android ต้องใช้ผ่าน service worker */ } });
+      const title = `🔔 อีก ${mins} นาที: ${grpTitle(g)}`;
+      const body = g.evs.length === 1 ? `${e0.time} น. · คาด ${e0.forecast || '-'} · ครั้งก่อน ${e0.previous || '-'}` : `${e0.time} น. · ${g.evs.length} ข่าวพร้อมกัน`;
+      const opt = { body, tag: 'news-' + g.k, renotify: true, icon: 'icons/icon-192.png', vibrate: [500, 200, 500] };
+      // Android แสดงแจ้งเตือนได้ผ่าน service worker เท่านั้น (getRegistration ใช้ได้แม้ยังไม่คุมหน้า)
+      const viaSw = navigator.serviceWorker ? navigator.serviceWorker.getRegistration().then(reg => { if (!reg) throw new Error('no sw'); return reg.showNotification(title, opt); }) : Promise.reject(new Error('no sw'));
+      viaSw.catch(() => { try { new Notification(title, opt); } catch { /* ไม่รองรับ */ } });
     }
   }
   // เสียงเตือนสร้างเอง (ไม่ต้องโหลดไฟล์) — เบราว์เซอร์ต้องการให้ผู้ใช้แตะหน้าจอสักครั้งก่อนเล่นเสียงได้
@@ -3157,11 +3194,11 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
   function naBarHtml() {
     const a = P.nAlert;
     if (!a.on) return `<div class="na-bar card" id="naBar"><span>🔕 ปิดการเตือนข่าวอยู่</span><a href="#" data-act="na-settings">เปิดที่ตั้งค่า</a></div>`;
-    const next = naList().map(e => ({ e, ts: evTs(e) })).filter(x => x.ts > Date.now()).sort((x, y) => x.ts - y.ts)[0];
+    const next = naGroups().find(g => g.ts > Date.now());
     return `<div class="na-bar card" id="naBar">
       <div class="na-info">🔔 เตือนก่อน <b>${a.leads.join(', ') || '-'}</b> นาที · ${a.all ? 'ทุกข่าว' : 'เฉพาะข่าว 🔥'} <a href="#" data-act="na-settings">ตั้งค่า</a>
         <div class="muted small">${!naEvents.length ? 'ยังไม่มีข้อมูลข่าวสัปดาห์นี้ — กด "สรุปทั้งสัปดาห์" ก่อน การเตือนจึงจะทำงาน'
-          : next ? `ถัดไป: ${esc(next.e.title || next.e.titleEn)} · ${wdOf(next.e.date)} ${next.e.time} น. (อีก ${fmtLeft(next.ts - Date.now())})` : 'ไม่มีข่าวที่ต้องเตือนแล้วในสัปดาห์นี้'}</div></div>
+          : next ? `ถัดไป: ${esc(grpTitle(next))} · ${wdOf(next.evs[0].date)} ${next.evs[0].time} น. (อีก ${fmtLeft(next.ts - Date.now())})` : 'ไม่มีข่าวที่ต้องเตือนแล้วในสัปดาห์นี้'}</div></div>
       <button class="btn small ${naWait ? 'primary' : ''}" data-act="na-wait">${naWait ? '🔔 รอข่าว: เปิด' : '🔔 โหมดรอข่าว'}</button>
     </div>`;
   }
@@ -3533,7 +3570,7 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
         $$('[data-act="na-lead"]').forEach(b => b.classList.toggle('on', P.nAlert.leads.includes(+b.dataset.m)));
         break;
       }
-      case 'na-test': naAudioUnlock(); naFire({ date: today(), time: nowTime(), title: 'ทดสอบการเตือนข่าว', forecast: '-', previous: '-' }, Date.now() + (P.nAlert.leads[0] || 5) * 60000); toast('🔔 ทดสอบการเตือนแล้ว (เสียง/สั่น/ป๊อปอัปตามที่ตั้งไว้)'); break;
+      case 'na-test': naAudioUnlock(); naFire({ k: 'test', ts: Date.now() + (P.nAlert.leads[0] || 5) * 60000, evs: [{ date: today(), time: nowTime(), title: 'ทดสอบการเตือนข่าว', forecast: '-', previous: '-' }] }); toast('🔔 ทดสอบการเตือนแล้ว (เสียง/สั่น/ป๊อปอัปตามที่ตั้งไว้)'); break;
       case 'ai-range-open': openAiRange(); break;
       case 'ai-preset': {
         const f = $('#aiRangeForm'); if (!f) break;

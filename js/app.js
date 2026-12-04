@@ -1270,7 +1270,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.19</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.20</p>`;
   }
 
   // =====================================================================
@@ -2731,6 +2731,19 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   const newsReport = mon => (S.reports || []).find(r => r.id === newsId(mon));
   // ข่าวที่ถึงเวลาประกาศแล้ว (เวลาไทย)
   const newsPast = evs => evs.filter(e => e.time && Date.parse(`${e.date}T${e.time}:00+07:00`) <= Date.now());
+  // ข่าวที่เป็นตัวเลข (มีคาดการณ์) จึงจะมี "ผลจริง" — สุนทรพจน์/รายงานการประชุมไม่มี
+  const hasNumber = e => !!e.forecast && e.forecast !== '-';
+  // อัปเดตใหม่แล้ว AI หาผลจริงไม่เจอ → เก็บผลจริงที่เคยได้ไว้ (ข่าววันเวลาเดียวกัน ชื่อเดียวกัน)
+  function keepActuals(evs, oldEvs) {
+    const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9\u0e00-\u0e7f]+/g, '');
+    return evs.map(e => {
+      if (e.actual) return e;
+      const same = oldEvs.filter(o => o.actual && o.date === e.date && o.time === e.time);
+      const alone = same.length === 1 && evs.filter(x => x.date === e.date && x.time === e.time).length === 1;
+      const m = same.find(o => (norm(o.titleEn) && norm(o.titleEn) === norm(e.titleEn)) || (norm(o.title) && norm(o.title) === norm(e.title))) || (alone ? same[0] : null);
+      return m ? { ...e, actual: m.actual, result: e.result || m.result } : e;
+    });
+  }
   function newsData(mon) {
     const r = newsReport(mon); if (!r) return null;
     try { return cleanNews(JSON.parse(r.text)); } catch { return null; }
@@ -2795,7 +2808,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
         <td class="nt-time">${e.time || '--:--'}</td>
         <td class="nt-title">${e.importance === 'high' ? '🔥 ' : ''}${esc(e.title || e.titleEn)}${near ? ' <span title="มีออเดอร์ของคุณช่วงข่าว">🎯</span>' : ''}</td>
         <td>${esc(e.previous || '-')}</td><td>${esc(e.forecast || '-')}</td>
-        <td class="nt-act">${e.actual ? `<b class="${dir && DIRS[dir] ? DIRS[dir][1] : ''}">${esc(e.actual)}</b>${dir === 'up' ? '<small class="pos">ทอง▲</small>' : dir === 'down' ? '<small class="neg">ทอง▼</small>' : ''}` : '<span class="muted">รอผล</span>'}</td>
+        <td class="nt-act">${e.actual ? `<b class="${dir && DIRS[dir] ? DIRS[dir][1] : ''}">${esc(e.actual)}</b>${dir === 'up' ? '<small class="pos">ทอง▲</small>' : dir === 'down' ? '<small class="neg">ทอง▼</small>' : ''}` : (hasNumber(e) || !newsPast([e]).length ? '<span class="muted">รอผล</span>' : '<span class="muted">—</span>')}</td>
       </tr>`;
     };
     b.innerHTML = `${newsHead(d)}
@@ -2945,8 +2958,8 @@ ${prev && prev.events.length ? `ข้อมูลเดิมที่เคย
 - ifHigher = กรณีตัวเลขออกมา "สูงกว่าคาด", ifLower = "ต่ำกว่าคาด" (ระวังข่าวว่างงาน/Jobless Claims ที่สูงกว่าคาดแปลว่าเศรษฐกิจแย่)
 - ถ้าวันนั้นไม่มีข่าวสหรัฐฯ ที่สำคัญ ให้ events เป็น [] และบอกใน daySummary
 ${old.length ? `ข้อมูลเดิมของวันนี้ (อัปเดตให้เป็นปัจจุบัน เติมผลจริงของข่าวที่ออกแล้ว):\n${JSON.stringify(old.map(e => ({ time: e.time, titleEn: e.titleEn, forecast: e.forecast, actual: e.actual })))}` : ''}
-${newsPast(old).length ? `สำคัญ: ข่าวเหล่านี้ถึงเวลาประกาศแล้ว ต้องค้นหา "ผลจริง (actual)" ล่าสุดโดยตรง เช่น ค้นชื่อข่าวภาษาอังกฤษ + "actual" หรือ "released" + เดือน/ปี จากแหล่งข่าวที่อัปเดตเร็ว (เช่น Reuters, CNBC, Bloomberg, Investing.com, ForexFactory, BLS)
-${newsPast(old).map(e => `- ${e.time} ${e.titleEn || e.title}`).join('\n')}
+${newsPast(old.filter(hasNumber)).length ? `สำคัญ: ข่าวเหล่านี้ถึงเวลาประกาศแล้ว ต้องค้นหา "ผลจริง (actual)" ล่าสุดโดยตรง เช่น ค้นชื่อข่าวภาษาอังกฤษ + "actual" หรือ "released" + เดือน/ปี จากแหล่งข่าวที่อัปเดตเร็ว (เช่น Reuters, CNBC, Bloomberg, Investing.com, ForexFactory, BLS)
+${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`).join('\n')}
 ถ้าค้นแล้วยังไม่พบผลจริงจริงๆ ให้ actual เป็น "" (ห้ามเดา)` : ''}
 
 ตอบเป็น JSON ตามรูปแบบนี้เท่านั้น (date ของทุกข่าวต้องเป็น ${day}):
@@ -2979,7 +2992,7 @@ ${newsPast(old).map(e => `- ${e.time} ${e.titleEn || e.title}`).join('\n')}
       const ai = await aiClient(); A = ai.Anthropic;
       const content = day ? buildNewsDayPrompt(mon, day) : buildNewsPrompt(mon);
       // มีข่าวที่ประกาศแล้วต้องหาผลจริง → ค้นละเอียดขึ้น
-      const dueBefore = day ? newsPast(((newsData(mon) || {}).events || []).filter(e => e.date === day)).length : 0;
+      const dueBefore = day ? newsPast(((newsData(mon) || {}).events || []).filter(e => e.date === day && hasNumber(e) && !e.actual)).length : 0;
       const effort = day ? (dueBefore ? 'medium' : 'low') : 'medium', maxUses = day ? (dueBefore ? 8 : 5) : 10;
       const messages = [{ role: 'user', content }];
       let text = '', cost = 0, inTok = 0, outTok = 0, model = ai.model, msg = null;
@@ -3022,9 +3035,10 @@ ${newsPast(old).map(e => `- ${e.time} ${e.titleEn || e.title}`).join('\n')}
         const daySum = String(raw.daySummary || '').slice(0, 800);
         if (!evs.length && !daySum) throw new Error('AI ไม่พบข้อมูลข่าวของวันนี้ ลองใหม่อีกครั้ง');
         got = evs.length;
-        data = cleanNews({ summary: prev.summary, events: evs.length ? prev.events.filter(e => e.date !== day).concat(evs) : prev.events, days: { ...prev.days, [day]: daySum || prev.days[day] || '' } });
+        data = cleanNews({ summary: prev.summary, events: evs.length ? prev.events.filter(e => e.date !== day).concat(keepActuals(evs, prev.events)) : prev.events, days: { ...prev.days, [day]: daySum || prev.days[day] || '' } });
       } else {
         data = cleanNews({ ...raw, days: prev.days });
+        data.events = keepActuals(data.events, prev.events);
         if (!data.events.length) throw new Error('AI ไม่พบข่าวในสัปดาห์นี้ ลองใหม่อีกครั้ง');
         got = data.events.length;
       }
@@ -3039,7 +3053,7 @@ ${newsPast(old).map(e => `- ${e.time} ${e.titleEn || e.title}`).join('\n')}
       const el = $('#newsProg');
       const done = `สรุปข่าวเสร็จแล้ว ✓ ${got} ข่าว · ~$${cost.toFixed(3)}`;
       // ข่าวที่ถึงเวลาประกาศแล้วแต่ยังไม่มีผลจริง (แหล่งข่าวอาจยังไม่อัปเดต)
-      const missing = newsPast(data.events.filter(e => !day || e.date === day)).filter(e => !e.actual);
+      const missing = newsPast(data.events.filter(e => (!day || e.date === day) && hasNumber(e))).filter(e => !e.actual);
       if (missing.length) {
         if (tab === 'news' && newsWeek === mon) renderNewsBody();
         const msg = `✓ อัปเดตแล้ว ${got} ข่าว · ค่าใช้จ่าย ~$${cost.toFixed(3)}<br><br>⏳ <b>ยังไม่พบผลจริง ${missing.length} ข่าว</b> ที่ถึงเวลาประกาศแล้ว: ${missing.map(e => `${e.time} ${esc(e.title || e.titleEn)}`).join(', ')}<br><span class="muted small">แหล่งข่าวบนเว็บมักอัปเดตช้ากว่าเวลาประกาศ 5–20 นาที ลองกดใหม่อีกสักพัก</span>`;

@@ -1270,7 +1270,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.18</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.19</p>`;
   }
 
   // =====================================================================
@@ -2692,11 +2692,16 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     const dir = v => (['up', 'down', 'flat'].includes(v) ? v : '');
     const num = v => (Number.isFinite(+v) && v !== null && v !== '' ? +v : null);
     const evs = (Array.isArray(j && j.events) ? j.events : []).slice(0, 40).map(e => {
-      if (!e || !DATE_RE.test(e.date || '')) return null;
+      if (!e) return null;
+      // AI อาจเขียนวันเวลาเพี้ยนเล็กน้อย เช่น "2026-12-04T20:30" หรือ "8:30" → ปรับให้เป็นรูปแบบมาตรฐาน
+      const date = String(e.date || '').slice(0, 10);
+      if (!DATE_RE.test(date)) return null;
+      const tm = String(e.time || '').match(/(\d{1,2}):(\d{2})/);
+      const time = tm ? cleanTime(`${tm[1].padStart(2, '0')}:${tm[2]}`) : '';
       const r = e.result && typeof e.result === 'object' ? e.result : null;
       const g = r && r.gold1h && typeof r.gold1h === 'object' ? r.gold1h : null;
       return {
-        date: e.date, time: cleanTime(e.time), title: s(e.title, 160), titleEn: s(e.titleEn, 160),
+        date, time, title: s(e.title, 160), titleEn: s(e.titleEn, 160),
         importance: e.importance === 'high' ? 'high' : 'medium',
         forecast: s(e.forecast, 60), previous: s(e.previous, 80), actual: s(e.actual, 60),
         impact: s(e.impact, 500),
@@ -2724,6 +2729,8 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     return a > f ? ev.ifHigher.dir : a < f ? ev.ifLower.dir : 'flat';
   }
   const newsReport = mon => (S.reports || []).find(r => r.id === newsId(mon));
+  // ข่าวที่ถึงเวลาประกาศแล้ว (เวลาไทย)
+  const newsPast = evs => evs.filter(e => e.time && Date.parse(`${e.date}T${e.time}:00+07:00`) <= Date.now());
   function newsData(mon) {
     const r = newsReport(mon); if (!r) return null;
     try { return cleanNews(JSON.parse(r.text)); } catch { return null; }
@@ -2938,6 +2945,9 @@ ${prev && prev.events.length ? `ข้อมูลเดิมที่เคย
 - ifHigher = กรณีตัวเลขออกมา "สูงกว่าคาด", ifLower = "ต่ำกว่าคาด" (ระวังข่าวว่างงาน/Jobless Claims ที่สูงกว่าคาดแปลว่าเศรษฐกิจแย่)
 - ถ้าวันนั้นไม่มีข่าวสหรัฐฯ ที่สำคัญ ให้ events เป็น [] และบอกใน daySummary
 ${old.length ? `ข้อมูลเดิมของวันนี้ (อัปเดตให้เป็นปัจจุบัน เติมผลจริงของข่าวที่ออกแล้ว):\n${JSON.stringify(old.map(e => ({ time: e.time, titleEn: e.titleEn, forecast: e.forecast, actual: e.actual })))}` : ''}
+${newsPast(old).length ? `สำคัญ: ข่าวเหล่านี้ถึงเวลาประกาศแล้ว ต้องค้นหา "ผลจริง (actual)" ล่าสุดโดยตรง เช่น ค้นชื่อข่าวภาษาอังกฤษ + "actual" หรือ "released" + เดือน/ปี จากแหล่งข่าวที่อัปเดตเร็ว (เช่น Reuters, CNBC, Bloomberg, Investing.com, ForexFactory, BLS)
+${newsPast(old).map(e => `- ${e.time} ${e.titleEn || e.title}`).join('\n')}
+ถ้าค้นแล้วยังไม่พบผลจริงจริงๆ ให้ actual เป็น "" (ห้ามเดา)` : ''}
 
 ตอบเป็น JSON ตามรูปแบบนี้เท่านั้น (date ของทุกข่าวต้องเป็น ${day}):
 {"daySummary":"สรุปข่าววันนี้ต่อทองคำ 1-2 ประโยค",
@@ -2968,15 +2978,18 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
     try {
       const ai = await aiClient(); A = ai.Anthropic;
       const content = day ? buildNewsDayPrompt(mon, day) : buildNewsPrompt(mon);
+      // มีข่าวที่ประกาศแล้วต้องหาผลจริง → ค้นละเอียดขึ้น
+      const dueBefore = day ? newsPast(((newsData(mon) || {}).events || []).filter(e => e.date === day)).length : 0;
+      const effort = day ? (dueBefore ? 'medium' : 'low') : 'medium', maxUses = day ? (dueBefore ? 8 : 5) : 10;
       const messages = [{ role: 'user', content }];
       let text = '', cost = 0, inTok = 0, outTok = 0, model = ai.model, msg = null;
       for (let turn = 0; turn < 5; turn++) {
         const stream = ai.client.beta.messages.stream({
           model: ai.model, max_tokens: 64000,
           betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-          output_config: { effort: day ? 'low' : 'medium' },
+          output_config: { effort },
           system: NEWS_SYSTEM, messages,
-          tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: day ? 5 : 10 }],
+          tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxUses }],
         });
         for await (const ev of stream) {
           if (ev.type === 'content_block_start' && ev.content_block && ev.content_block.type === 'server_tool_use') { searches++; prog(`🔎 กำลังค้นเว็บ (ครั้งที่ ${searches})...`); }
@@ -3025,7 +3038,13 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
       if (mon === mondayOf(today())) { naEvents = data.events; naCheck(); }
       const el = $('#newsProg');
       const done = `สรุปข่าวเสร็จแล้ว ✓ ${got} ข่าว · ~$${cost.toFixed(3)}`;
-      if (tab === 'news' && newsWeek === mon) { renderNewsBody(); if (el) closeModal(); toast(done, 4000); }
+      // ข่าวที่ถึงเวลาประกาศแล้วแต่ยังไม่มีผลจริง (แหล่งข่าวอาจยังไม่อัปเดต)
+      const missing = newsPast(data.events.filter(e => !day || e.date === day)).filter(e => !e.actual);
+      if (missing.length) {
+        if (tab === 'news' && newsWeek === mon) renderNewsBody();
+        const msg = `✓ อัปเดตแล้ว ${got} ข่าว · ค่าใช้จ่าย ~$${cost.toFixed(3)}<br><br>⏳ <b>ยังไม่พบผลจริง ${missing.length} ข่าว</b> ที่ถึงเวลาประกาศแล้ว: ${missing.map(e => `${e.time} ${esc(e.title || e.titleEn)}`).join(', ')}<br><span class="muted small">แหล่งข่าวบนเว็บมักอัปเดตช้ากว่าเวลาประกาศ 5–20 นาที ลองกดใหม่อีกสักพัก</span>`;
+        if (el) el.innerHTML = `<div class="alert warn">${msg}</div>`; else toast(`ยังไม่พบผลจริง ${missing.length} ข่าว — ลองใหม่อีกสักพัก`, 5000);
+      } else if (tab === 'news' && newsWeek === mon) { renderNewsBody(); if (el) closeModal(); toast(done, 4000); }
       else if (el) el.innerHTML = `<div>✓ ได้ข่าว ${got} รายการ · ค้นเว็บ ${searches} ครั้ง · ค่าใช้จ่ายครั้งนี้ ~<b>$${cost.toFixed(3)}</b></div>`;
       else toast(done, 4000);
     } catch (err) {

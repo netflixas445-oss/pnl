@@ -122,10 +122,10 @@
     if (!r || !isId(r.id) || typeof r.text !== 'string') return null;
     const s = v => String(v || '').slice(0, 200);
     return {
-      id: r.id, kind: ['day', 'range', 'image'].includes(r.kind) ? r.kind : 'day', title: s(r.title), model: s(r.model),
-      text: r.text.slice(0, 100000), date: DATE_RE.test(r.date || '') ? r.date : '', from: DATE_RE.test(r.from || '') ? r.from : '',
+      id: r.id, kind: ['day', 'range', 'image', 'news'].includes(r.kind) ? r.kind : 'day', title: s(r.title), model: s(r.model),
+      text: r.text.slice(0, 200000), date: DATE_RE.test(r.date || '') ? r.date : '', from: DATE_RE.test(r.from || '') ? r.from : '',
       to: DATE_RE.test(r.to || '') ? r.to : '', tradeId: isId(r.tradeId) ? r.tradeId : '',
-      inTok: +r.inTok || 0, outTok: +r.outTok || 0, cost: +r.cost || 0, createdAt: +r.createdAt || 0,
+      inTok: +r.inTok || 0, outTok: +r.outTok || 0, cost: +r.cost || 0, createdAt: +r.createdAt || 0, updatedAt: +r.updatedAt || 0,
     };
   }
   const CLEAN = { pnl: cleanPnl, cash: cleanCash, trades: cleanTrade, accounts: cleanAcc, images: cleanImg, reports: cleanReport };
@@ -565,9 +565,9 @@
     tradeCharts.forEach(c => c.destroy()); tradeCharts = [];
     renderHeader();
     $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-    $('#fab').classList.toggle('hidden', tab === 'settings' || tab === 'ai');
+    $('#fab').classList.toggle('hidden', tab === 'settings' || tab === 'ai' || tab === 'news');
     try {
-      ({ dashboard: renderDashboard, pnl: renderPnl, trades: renderTrades, cash: renderCash, ai: renderAi, settings: renderSettings })[tab]();
+      ({ dashboard: renderDashboard, pnl: renderPnl, trades: renderTrades, cash: renderCash, ai: renderAi, news: renderNews, settings: renderSettings })[tab]();
     } catch (e) {
       console.error(e);
       $('#view').innerHTML = `<div class="card">เกิดข้อผิดพลาดในการแสดงผล: ${esc(errMsg(e))}</div>`;
@@ -1262,7 +1262,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.14</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.15</p>`;
   }
 
   // =====================================================================
@@ -2578,11 +2578,13 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   }
   function drawAiList() {
     const el = $('#aiList'); if (!el || !S.reportsLoaded) return;
-    const list = S.reports.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const all = S.reports.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const list = all.filter(r => r.kind !== 'news'); // ข่าวรายสัปดาห์แสดงที่แท็บ 📅 ข่าว
     const icon = { day: '📝', range: '📊', image: '🖼️' };
     const mk = today().slice(0, 7);
-    const monthCost = sum(list.filter(r => dstr(new Date(r.createdAt || 0)).startsWith(mk)).map(r => +r.cost || 0));
-    const s = $('#aiCostSum'); if (s) s.textContent = `เดือนนี้ ~$${monthCost.toFixed(2)} · ทั้งหมด ~$${sum(list.map(r => +r.cost || 0)).toFixed(2)}`;
+    // ค่าใช้จ่ายรวมทุกการใช้ AI (รวมสรุปข่าวในแท็บข่าวด้วย)
+    const monthCost = sum(all.filter(r => dstr(new Date(r.updatedAt || r.createdAt || 0)).startsWith(mk)).map(r => +r.cost || 0));
+    const s = $('#aiCostSum'); if (s) s.textContent = `ค่า AI เดือนนี้ ~$${monthCost.toFixed(2)} · ทั้งหมด ~$${sum(all.map(r => +r.cost || 0)).toFixed(2)}`;
     const pg = paginate(list, 'ai');
     el.innerHTML = list.length ? pagerHtml(pg, 'ai') + `<div class="menu-list">${pg.items.map(r => `
       <button class="menu-btn" data-act="ai-view" data-id="${esc(r.id)}"><span>${icon[r.kind] || '🤖'}</span>
@@ -2621,6 +2623,301 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
       } catch (err) { throw new Error(aiErrMsg(err, A)); }
     });
     render();
+  }
+
+  // =====================================================================
+  //  📅 ข่าว / ปฏิทินเศรษฐกิจทองคำ
+  //  ① ปฏิทินสด (TradingView widget ฟรี)  ② คู่มือข่าวภาษาไทย (ในแอป)  ③ AI สรุปข่าวรายสัปดาห์ (ค้นเว็บ)
+  //  + เชื่อมกับออเดอร์ของผู้ใช้ช่วง ±1 ชม. รอบเวลาข่าว
+  // =====================================================================
+  // คู่มือ: "ดีกว่าคาด" ของข่าวว่างงาน/ขอสวัสดิการ คือ "ตัวเลขต่ำกว่าคาด" (เศรษฐกิจดี)
+  const NEWS_GUIDE = [
+    { k: 'nfp', name: 'Non-Farm Payrolls (NFP)', th: 'ตัวเลขจ้างงานนอกภาคเกษตร', when: 'ศุกร์แรกของเดือน 20:30 (ช่วง DST 19:30)', lv: 3,
+      what: 'ตัวเลขจ้างงานทางการของสหรัฐฯ ข่าวที่แรงที่สุดของเดือน ทองมักสวิงหลายสิบดอลลาร์ในไม่กี่นาที',
+      up: 'จ้างงานน้อยกว่าคาด → เศรษฐกิจชะลอ เฟดมีโอกาสลดดอกเบี้ย ดอลลาร์อ่อน', down: 'จ้างงานมากกว่าคาด → ดอลลาร์แข็ง ดอกเบี้ยลดยากขึ้น' },
+    { k: 'unemp', name: 'Unemployment Rate', th: 'อัตราว่างงาน', when: 'พร้อม NFP', lv: 3,
+      what: 'ประกาศพร้อม NFP ตลาดดูคู่กัน', up: 'ว่างงานสูงกว่าคาด → เศรษฐกิจอ่อน', down: 'ว่างงานต่ำกว่าคาด → ตลาดแรงงานแข็ง' },
+    { k: 'ahe', name: 'Average Hourly Earnings', th: 'ค่าจ้างเฉลี่ยรายชั่วโมง', when: 'พร้อม NFP', lv: 2,
+      what: 'ค่าจ้างสูง = แรงกดดันเงินเฟ้อ', up: 'ค่าจ้างโตน้อยกว่าคาด → เงินเฟ้อชะลอ', down: 'ค่าจ้างโตมากกว่าคาด → เฟดต้องคุมเข้มนานขึ้น' },
+    { k: 'adp', name: 'ADP Non-Farm Employment', th: 'จ้างงานภาคเอกชน ADP', when: 'พุธก่อน NFP 20:15 (DST 19:15)', lv: 2,
+      what: 'ตัวเลขจากบริษัทเอกชน ออกก่อน NFP 2 วัน ตลาดใช้เดาทาง NFP แรงกระทบน้อยกว่า NFP', up: 'จ้างงานน้อยกว่าคาด', down: 'จ้างงานมากกว่าคาด' },
+    { k: 'cpi', name: 'CPI / Core CPI', th: 'ดัชนีราคาผู้บริโภค (เงินเฟ้อ)', when: 'กลางเดือน 20:30 (DST 19:30)', lv: 3,
+      what: 'เงินเฟ้อหลักที่เฟดดู Core CPI (ไม่รวมอาหาร/พลังงาน) สำคัญที่สุด', up: 'เงินเฟ้อต่ำกว่าคาด → ลุ้นลดดอกเบี้ย', down: 'เงินเฟ้อสูงกว่าคาด → ดอกเบี้ยสูงนานขึ้น ดอลลาร์แข็ง' },
+    { k: 'ppi', name: 'PPI', th: 'ดัชนีราคาผู้ผลิต', when: 'ใกล้วัน CPI 20:30', lv: 2,
+      what: 'เงินเฟ้อฝั่งต้นทุนผู้ผลิต มักส่งต่อไป CPI', up: 'ต่ำกว่าคาด', down: 'สูงกว่าคาด' },
+    { k: 'pce', name: 'PCE / Core PCE', th: 'ดัชนีราคาการใช้จ่ายส่วนบุคคล', when: 'ปลายเดือน 20:30 (DST 19:30)', lv: 3,
+      what: 'มาตรวัดเงินเฟ้อที่เฟดใช้เป็นเป้าหมายจริง (2%)', up: 'ต่ำกว่าคาด → ลุ้นลดดอกเบี้ย', down: 'สูงกว่าคาด → เฟดคุมเข้ม' },
+    { k: 'fomc', name: 'FOMC Rate Decision', th: 'ประชุมเฟด / ตัดสินดอกเบี้ย', when: '8 ครั้ง/ปี ประกาศ 02:00 (DST 01:00) แถลงข่าวตามหลัง 30 นาที', lv: 3,
+      what: 'ข่าวใหญ่ที่สุด ดูทั้งการตัดสินดอกเบี้ย Dot Plot และน้ำเสียงประธานเฟดตอนแถลง', up: 'ลดดอกเบี้ย/ส่งสัญญาณผ่อนคลาย (Dovish)', down: 'คงดอกเบี้ยสูง/ส่งสัญญาณเข้มงวด (Hawkish)' },
+    { k: 'minutes', name: 'FOMC Minutes / Fed Speeches', th: 'รายงานการประชุมเฟด / สุนทรพจน์', when: 'ไม่แน่นอน', lv: 2,
+      what: 'ตลาดหาสัญญาณทิศทางดอกเบี้ยจากถ้อยคำ', up: 'โทนผ่อนคลาย (Dovish)', down: 'โทนเข้มงวด (Hawkish)' },
+    { k: 'gdp', name: 'GDP (Advance)', th: 'ผลิตภัณฑ์มวลรวม (GDP)', when: 'รายไตรมาส 20:30', lv: 2,
+      what: 'การเติบโตทางเศรษฐกิจ', up: 'โตน้อยกว่าคาด → เศรษฐกิจชะลอ', down: 'โตมากกว่าคาด → ดอลลาร์แข็ง' },
+    { k: 'claims', name: 'Initial Jobless Claims', th: 'ผู้ขอสวัสดิการว่างงานรายสัปดาห์', when: 'ทุกพฤหัส 20:30 (DST 19:30)', lv: 1,
+      what: 'ตัวเลขรายสัปดาห์ แรงกระทบปานกลาง ยกเว้นต่างจากคาดมาก', up: 'คนขอสวัสดิการมากกว่าคาด', down: 'คนขอสวัสดิการน้อยกว่าคาด' },
+    { k: 'ism', name: 'ISM Manufacturing / Services PMI', th: 'ดัชนีภาคการผลิต/บริการ ISM', when: 'ต้นเดือน 22:00 (DST 21:00)', lv: 2,
+      what: 'สูงกว่า 50 = ขยายตัว ต่ำกว่า 50 = หดตัว ดูส่วน Prices Paid เป็นสัญญาณเงินเฟ้อด้วย', up: 'ต่ำกว่าคาด', down: 'สูงกว่าคาด' },
+    { k: 'retail', name: 'Retail Sales', th: 'ยอดค้าปลีก', when: 'กลางเดือน 20:30', lv: 2,
+      what: 'การบริโภคคือเครื่องยนต์หลักของเศรษฐกิจสหรัฐฯ', up: 'ต่ำกว่าคาด', down: 'สูงกว่าคาด' },
+    { k: 'jolts', name: 'JOLTS Job Openings', th: 'ตำแหน่งงานว่าง JOLTS', when: 'ต้นเดือน 22:00 (DST 21:00)', lv: 1,
+      what: 'ความต้องการแรงงาน', up: 'ตำแหน่งงานว่างน้อยกว่าคาด', down: 'ตำแหน่งงานว่างมากกว่าคาด' },
+    { k: 'uom', name: 'UoM Consumer Sentiment', th: 'ความเชื่อมั่นผู้บริโภค (มิชิแกน)', when: 'ศุกร์ 22:00 (DST 21:00)', lv: 1,
+      what: 'ดูส่วนคาดการณ์เงินเฟ้อของผู้บริโภคด้วย', up: 'ต่ำกว่าคาด / คาดการณ์เงินเฟ้อลดลง', down: 'สูงกว่าคาด / คาดการณ์เงินเฟ้อเพิ่ม' },
+  ];
+  const lvTxt = n => '🔥'.repeat(n);
+
+  let newsView = 'ai';          // 'ai' | 'live' | 'guide'
+  let newsWeek = '';            // วันจันทร์ของสัปดาห์ที่ดู (YYYY-MM-DD)
+  const mondayOf = d => { const [y, m, dd] = d.split('-').map(Number); const x = new Date(y, m - 1, dd); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return dstr(x); };
+  const newsId = mon => `news-${mon}`;
+  const DIRS = { up: ['ทองขึ้น ▲', 'pos'], down: ['ทองลง ▼', 'neg'], flat: ['ทรงตัว', ''] };
+
+  // ทำความสะอาดข้อมูลข่าวจาก AI (กันรูปแบบเพี้ยน/โค้ดแปลกปลอม)
+  function cleanNews(j) {
+    const s = (v, n = 300) => (v == null ? '' : String(v).slice(0, n));
+    const dir = v => (['up', 'down', 'flat'].includes(v) ? v : '');
+    const num = v => (Number.isFinite(+v) && v !== null && v !== '' ? +v : null);
+    const evs = (Array.isArray(j && j.events) ? j.events : []).slice(0, 40).map(e => {
+      if (!e || !DATE_RE.test(e.date || '')) return null;
+      const r = e.result && typeof e.result === 'object' ? e.result : null;
+      const g = r && r.gold1h && typeof r.gold1h === 'object' ? r.gold1h : null;
+      return {
+        date: e.date, time: cleanTime(e.time), title: s(e.title, 160), titleEn: s(e.titleEn, 160),
+        importance: e.importance === 'high' ? 'high' : 'medium',
+        forecast: s(e.forecast, 60), previous: s(e.previous, 80), actual: s(e.actual, 60),
+        impact: s(e.impact, 500),
+        ifHigher: { dir: dir(e.ifHigher && e.ifHigher.dir), text: s(e.ifHigher && e.ifHigher.text, 300) },
+        ifLower: { dir: dir(e.ifLower && e.ifLower.dir), text: s(e.ifLower && e.ifLower.text, 300) },
+        result: r ? { dir: dir(r.dir), text: s(r.text, 600), gold1h: g ? { from: num(g.from), to: num(g.to) } : null } : null,
+        sources: (Array.isArray(e.sources) ? e.sources : []).map(safeUrl).filter(Boolean).slice(0, 4),
+      };
+    }).filter(Boolean).sort((a, b) => (a.date + (a.time || '99:99')).localeCompare(b.date + (b.time || '99:99')));
+    return { summary: s(j && j.summary, 800), events: evs };
+  }
+  const newsReport = mon => (S.reports || []).find(r => r.id === newsId(mon));
+  function newsData(mon) {
+    const r = newsReport(mon); if (!r) return null;
+    try { return cleanNews(JSON.parse(r.text)); } catch { return null; }
+  }
+  // ออเดอร์ของผู้ใช้ช่วง ±60 นาทีรอบเวลาข่าว (เวลาไทย)
+  const toMin = t => (t ? +t.slice(0, 2) * 60 + +t.slice(3, 5) : null);
+  function tradesNearNews(ev, realOnly = false) {
+    const em = toMin(ev.time); if (em == null) return [];
+    return S.trades.filter(t => inAcc(t) && isUSD(t) && t.date === ev.date && t.time && Math.abs(toMin(t.time) - em) <= 60 && (!realOnly || t.kind === 'real')).sort(byTime);
+  }
+
+  function renderNews() {
+    if (!newsWeek) newsWeek = mondayOf(today());
+    $('#view').innerHTML = `
+      <div class="seg wide news-tabs">
+        <button data-act="news-view" data-v="ai" class="${newsView === 'ai' ? 'active' : ''}">🤖 สรุปสัปดาห์</button>
+        <button data-act="news-view" data-v="live" class="${newsView === 'live' ? 'active' : ''}">📡 ปฏิทินสด</button>
+        <button data-act="news-view" data-v="guide" class="${newsView === 'guide' ? 'active' : ''}">📘 คู่มือข่าว</button>
+      </div>
+      <div id="newsBody"></div>`;
+    if (newsView === 'live') renderNewsLive();
+    else if (newsView === 'guide') renderNewsGuide();
+    else {
+      $('#newsBody').innerHTML = '<div class="muted small">กำลังโหลด...</div>';
+      S.reportsLoaded = false;
+      ensureReports().then(renderNewsAi, err => { const b = $('#newsBody'); if (b) b.innerHTML = `<div class="alert danger small">โหลดข้อมูลข่าวไม่สำเร็จ: ${esc(errMsg(err))}</div>`; });
+    }
+  }
+
+  function renderNewsLive() {
+    const b = $('#newsBody'); if (!b) return;
+    b.innerHTML = `<p class="muted small">ปฏิทินเศรษฐกิจสหรัฐฯ ข่าวสำคัญ แบบสดจาก TradingView (เวลาตามเครื่อง) · ต้องต่ออินเทอร์เน็ต</p>
+      <div class="card tv-box"><div id="tvCal" class="tv-cal"></div></div>`;
+    // สคริปต์ของ TradingView อ่านการตั้งค่าจากเนื้อหาของแท็ก script ตัวเอง
+    const c = document.createElement('div'); c.className = 'tradingview-widget-container'; c.style.height = '100%';
+    const inner = document.createElement('div'); inner.className = 'tradingview-widget-container__widget'; inner.style.height = '100%';
+    const s = document.createElement('script');
+    s.src = 'https://s3.tradingview.com/external-embedding/embed-widget-events.js'; s.async = true;
+    s.textContent = JSON.stringify({ colorTheme: 'dark', isTransparent: true, width: '100%', height: '100%', locale: 'th_TH', importanceFilter: '0,1', countryFilter: 'us' });
+    s.onerror = () => { const x = $('#tvCal'); if (x) x.innerHTML = '<div class="empty">โหลดปฏิทินไม่ได้ (ตรวจสอบอินเทอร์เน็ต)</div>'; };
+    c.appendChild(inner); c.appendChild(s); $('#tvCal').appendChild(c);
+  }
+
+  function renderNewsGuide() {
+    const b = $('#newsBody'); if (!b) return;
+    b.innerHTML = `<p class="muted small">ข่าวสหรัฐฯ ที่กระทบทองคำบ่อยที่สุด · ความแรง 🔥 ถึง 🔥🔥🔥 · เวลาไทย (ช่วงสหรัฐฯ ใช้เวลาออมแสง มี.ค.–พ.ย. เร็วขึ้น 1 ชม.)
+      <br>หลักทั่วไป: ข่าวที่ทำให้<b>ดอลลาร์แข็ง/ดอกเบี้ยสูงนานขึ้น</b> → ทองมักลง · ข่าวที่ทำให้<b>ลุ้นลดดอกเบี้ย/เศรษฐกิจชะลอ</b> → ทองมักขึ้น</p>
+      ${NEWS_GUIDE.map(g => `<details class="card guide">
+        <summary><b>${esc(g.th)}</b> <span class="muted small">${esc(g.name)}</span><span class="grow"></span><span>${lvTxt(g.lv)}</span></summary>
+        <p class="small muted">🕐 ${esc(g.when)}</p>
+        <p>${esc(g.what)}</p>
+        <div class="scen"><span class="dir-badge pos">ทองขึ้น ▲</span><span>${esc(g.up)}</span></div>
+        <div class="scen"><span class="dir-badge neg">ทองลง ▼</span><span>${esc(g.down)}</span></div>
+      </details>`).join('')}
+      <p class="muted small">เป็นแนวโน้มทั่วไป ไม่ใช่สิ่งที่เกิดทุกครั้ง — ราคาอาจกลับทิศได้จากสิ่งที่ตลาดคาดไว้ล่วงหน้า ข่าวอื่น หรือความเสี่ยงภูมิรัฐศาสตร์</p>`;
+  }
+
+  function newsTradeBox(ev) {
+    const list = tradesNearNews(ev); if (!list.length) return '';
+    const real = list.filter(t => t.kind === 'real'), net = sum(real.map(tradeVal));
+    return `<div class="news-trades"><div class="small"><b>🎯 ออเดอร์ของคุณช่วงข่าวนี้ (±1 ชม.)</b> · ${list.length} ออเดอร์${real.length ? ` · จริง <b class="${cls(net)}">${fmtMoney(net, 'USD', true)}</b>` : ''}${real.length < list.length ? ' · 🧪 ไม่นับรวม' : ''}</div>
+      ${list.map(t => `<button class="news-trade" data-act="edit-trade" data-id="${esc(t.id)}">🕐 ${t.time} ${esc(t.symbol)} <span class="side ${t.side}">${t.side.toUpperCase()}</span>
+        ${t.kind === 'test' ? '<span class="kind-test">🧪</span>' : ''} <b class="${cls(tradeNet(t) || 0)}">${tradeNet(t) == null ? '-' : fmtMoney(tradeNet(t), t.currency, true)}</b></button>`).join('')}</div>`;
+  }
+
+  function newsCard(ev) {
+    const res = ev.result, g = res && res.gold1h;
+    const chg = g && g.from != null && g.to != null ? g.to - g.from : null;
+    const scen = (d, label, text) => (text ? `<div class="scen"><span class="dir-badge ${DIRS[d] ? DIRS[d][1] : ''}">${DIRS[d] ? DIRS[d][0] : '?'}</span><span><b>${label}:</b> ${esc(text)}</span></div>` : '');
+    return `<div class="card news-card ${ev.importance}">
+      <div class="news-top"><span class="time-badge">${ev.time || '--:--'} น.</span><span class="muted small">สหรัฐฯ${ev.importance === 'high' ? ' · 🔥 ข่าวแรง' : ''}</span></div>
+      <h4 class="news-title">${esc(ev.title)}</h4>
+      ${ev.titleEn ? `<div class="muted small">${esc(ev.titleEn)}</div>` : ''}
+      ${ev.impact ? `<p class="news-impact"><b>กระทบทองยังไง:</b> ${esc(ev.impact)}</p>` : ''}
+      <div class="muted small">คาดการณ์: <b>${esc(ev.forecast || '-')}</b> · ครั้งก่อน: ${esc(ev.previous || '-')}${ev.actual ? ` · <b class="accent">ผลจริง: ${esc(ev.actual)}</b>` : ''}</div>
+      ${ev.ifHigher.text || ev.ifLower.text ? `<div class="news-scen"><div class="lbl">ถ้าผลออกมา...</div>${scen(ev.ifHigher.dir, 'สูงกว่าคาด', ev.ifHigher.text)}${scen(ev.ifLower.dir, 'ต่ำกว่าคาด', ev.ifLower.text)}</div>` : ''}
+      ${res && (res.text || res.dir) ? `<div class="news-result"><div><b>ผลจริง</b> ${res.dir ? `<span class="dir-badge ${DIRS[res.dir][1]}">${DIRS[res.dir][0]}</span>` : ''}</div>
+        ${res.text ? `<p>${esc(res.text)}</p>` : ''}
+        ${chg != null ? `<div class="small">ทองโลก 1 ชม. หลังประกาศ: $${fmtNum(g.from, 2)} → $${fmtNum(g.to, 2)} <b class="${cls(chg)}">(${chg >= 0 ? '+' : ''}${chg.toFixed(2)})</b></div>` : ''}</div>` : ''}
+      ${newsTradeBox(ev)}
+      ${ev.sources.length ? `<div class="news-src small muted">แหล่งข้อมูล: ${ev.sources.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">[${i + 1}]</a>`).join(' ')}</div>` : ''}
+    </div>`;
+  }
+
+  // สรุป: เทรดช่วงข่าว (±1 ชม.) เทียบกับนอกช่วงข่าว — เฉพาะออเดอร์จริงในสัปดาห์ที่มีข้อมูลข่าว
+  function newsTradeStats() {
+    const weeks = (S.reports || []).filter(r => r.kind === 'news');
+    const near = new Set(), range = [];
+    for (const r of weeks) {
+      const d = newsData(r.from); if (!d) continue;
+      range.push([r.from, r.to]);
+      d.events.filter(e => e.importance === 'high').forEach(e => tradesNearNews(e, true).forEach(t => near.add(t.id)));
+    }
+    if (!range.length) return '';
+    const pool = S.trades.filter(t => inAcc(t) && isUSD(t) && t.kind === 'real' && range.some(([a, b]) => t.date >= a && t.date <= b));
+    if (!pool.length) return '';
+    const g = groupStats(pool, t => [near.has(t.id) ? '🔥 ช่วงข่าวแรง ±1 ชม.' : '😌 นอกช่วงข่าว']);
+    return `<details class="card"><summary><b>📊 เทรดช่วงข่าว vs นอกช่วงข่าว</b> <span class="muted small">(ออเดอร์จริง ในสัปดาห์ที่มีข้อมูลข่าว)</span></summary>${statTable('ช่วงเวลา', g)}</details>`;
+  }
+
+  function renderNewsAi() {
+    const b = $('#newsBody'); if (!b) return;
+    const rep = newsReport(newsWeek), d = newsData(newsWeek);
+    const sun = addDays(newsWeek, 6), isThis = newsWeek === mondayOf(today());
+    const cfg = aiCfg();
+    const byDay = {};
+    (d ? d.events : []).forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+    b.innerHTML = `
+      <div class="month-nav">
+        <button class="icon-btn" data-act="news-prev" aria-label="สัปดาห์ก่อน">‹</button>
+        <b>${fmtShort(newsWeek)} – ${fmtShort(sun)}${isThis ? ' (สัปดาห์นี้)' : ''}</b>
+        <button class="icon-btn" data-act="news-next" aria-label="สัปดาห์ถัดไป">›</button>
+      </div>
+      <div class="card ai-card">
+        <div class="news-actions">
+          <button class="btn primary" data-act="ai-news">${rep ? '🔄 อัปเดตผลข่าวด้วย AI' : '🤖 สรุปข่าวทองสัปดาห์นี้ด้วย AI'}</button>
+          <span class="muted small">${rep ? `อัปเดตล่าสุด ${fmtTs(rep.updatedAt || rep.createdAt)} ${new Date(rep.updatedAt || rep.createdAt).toTimeString().slice(0, 5)} · รวม ~$${(+rep.cost || 0).toFixed(3)}` : `AI ค้นเว็บหาข่าวสำคัญ + ตัวเลขคาด/ผลจริง · ~$0.20–0.60 ต่อครั้ง (${cfg.key ? esc(AI_MODELS[cfg.model].short) : 'ยังไม่ได้ใส่ API Key'})`}</span>
+        </div>
+        ${d && d.summary ? `<p class="news-summary">${esc(d.summary)}</p>` : ''}
+        <p class="muted small">⚠️ ข้อมูลมาจากการค้นเว็บของ AI — ตรวจกับแหล่งข้อมูลก่อนตัดสินใจ · กดอัปเดตหลังข่าวออกเพื่อเติมผลจริง</p>
+      </div>
+      ${newsTradeStats()}
+      ${d && d.events.length ? Object.keys(byDay).sort().map(day => `
+        <section class="day-group"><div class="day-head"><span>${fmtDate(day)}</span><span>${byDay[day].length} ข่าว</span></div>
+        ${byDay[day].map(newsCard).join('')}</section>`).join('')
+        : `<div class="empty">${rep ? 'อ่านข้อมูลข่าวของสัปดาห์นี้ไม่ได้ ลองกดอัปเดตใหม่' : 'ยังไม่มีข้อมูลข่าวของสัปดาห์นี้<br>กดปุ่มด้านบนเพื่อให้ AI สรุป หรือดู "📡 ปฏิทินสด"'}</div>`}`;
+  }
+
+  // ---------- AI ค้นเว็บสรุปข่าวรายสัปดาห์ (ผลลัพธ์เป็น JSON) ----------
+  const NEWS_SYSTEM = `คุณคือผู้ช่วยวิเคราะห์ข่าวเศรษฐกิจที่กระทบราคาทองคำ (XAUUSD) สำหรับเทรดเดอร์ชาวไทย
+- ใช้เครื่องมือค้นเว็บเพื่อหาข้อมูลจริงเท่านั้น ห้ามแต่งตัวเลข ถ้าหาไม่เจอให้ใส่ "" หรือ null
+- เวลาทั้งหมดเป็นเวลาไทย (Asia/Bangkok, UTC+7) รูปแบบ HH:MM
+- ไม่ทำนายราคาแบบฟันธง ไม่แนะนำให้ซื้อ/ขาย อธิบายผลกระทบตามหลักทั่วไป
+- ตอบเป็น JSON ล้วนเท่านั้น ไม่มีข้อความอื่น ไม่มี markdown`;
+
+  function buildNewsPrompt(mon) {
+    const sun = addDays(mon, 6), prev = newsData(mon);
+    return `ช่วงวันที่: ${mon} (จันทร์) ถึง ${sun} (อาทิตย์) · วันนี้ ${today()} เวลา ${nowTime()} (เวลาไทย)
+งาน: ค้นหาข่าวเศรษฐกิจของสหรัฐฯ ในช่วงนี้ที่กระทบทองคำ (ความสำคัญสูง และปานกลางที่สำคัญต่อทอง เช่น NFP, ADP, CPI, PPI, PCE, FOMC, GDP, Jobless Claims, ISM, Retail Sales, JOLTS, สุนทรพจน์ประธานเฟด) ไม่เกิน 15 ข่าว
+- ข่าวที่ประกาศแล้ว: ใส่ผลจริง (actual) และสรุปว่าทองตอบสนองอย่างไร ถ้ามีแหล่งข้อมูลยืนยันให้ใส่ราคาทองโลก (spot) ตอนประกาศและ 1 ชม. หลังประกาศ ถ้าไม่มีให้เป็น null
+- ข่าวที่ยังไม่ประกาศ: result เป็น null
+- ifHigher = กรณีตัวเลขออกมา "สูงกว่าคาด", ifLower = "ต่ำกว่าคาด" (ระวังข่าวว่างงาน/Jobless Claims ที่สูงกว่าคาดแปลว่าเศรษฐกิจแย่)
+${prev && prev.events.length ? `ข้อมูลเดิมที่เคยสรุปไว้ (อัปเดตให้เป็นปัจจุบัน เติมผลจริงของข่าวที่ออกแล้ว):\n${JSON.stringify(prev.events.map(e => ({ date: e.date, time: e.time, titleEn: e.titleEn, forecast: e.forecast, actual: e.actual })))}` : ''}
+
+ตอบเป็น JSON ตามรูปแบบนี้เท่านั้น:
+{"summary":"สรุปภาพรวมสัปดาห์ต่อทองคำ 2-3 ประโยค",
+ "events":[{"date":"YYYY-MM-DD","time":"HH:MM","title":"ชื่อข่าวภาษาไทย","titleEn":"ชื่อภาษาอังกฤษ","importance":"high|medium",
+  "forecast":"ตัวเลขคาด","previous":"ครั้งก่อน","actual":"ผลจริง หรือ \\"\\"",
+  "impact":"กระทบทองยังไง 1-2 ประโยค",
+  "ifHigher":{"dir":"up|down","text":"เหตุผลสั้นๆ"},"ifLower":{"dir":"up|down","text":"เหตุผลสั้นๆ"},
+  "result":null หรือ {"dir":"up|down|flat","text":"สรุปผลจริงและการตอบสนองของทอง","gold1h":{"from":ตัวเลข,"to":ตัวเลข} หรือ null},
+  "sources":["URL ที่ใช้อ้างอิง"]}]}`;
+  }
+
+  let newsRunning = false;
+  async function aiNews() {
+    if (newsRunning || aiRunning) return toast('AI กำลังทำงานอยู่ รอสักครู่');
+    const cfg = aiCfg();
+    if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); tab = 'settings'; render(); return; }
+    const mon = newsWeek;
+    openModal(`
+      <h2>🤖 สรุปข่าวทอง ${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}</h2>
+      <div class="muted small">${esc(AI_MODELS[cfg.model].short)} · AI กำลังค้นเว็บ อาจใช้เวลา 1–3 นาที ปิดหน้าต่างได้ ผลจะถูกบันทึกเมื่อเสร็จ</div>
+      <div class="ai-out" id="newsProg"><div class="ai-wait">⏳ เริ่มค้นข้อมูลข่าว...</div></div>
+      <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ปิด</button></div>`);
+    newsRunning = true;
+    let A = null, wake = null, searches = 0, chars = 0;
+    const prog = msg => { const el = $('#newsProg'); if (el) el.innerHTML = `<div class="ai-wait">${msg}</div>`; };
+    try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch { /* ignore */ }
+    try {
+      const ai = await aiClient(); A = ai.Anthropic;
+      const content = buildNewsPrompt(mon);
+      const messages = [{ role: 'user', content }];
+      let text = '', cost = 0, inTok = 0, outTok = 0, model = ai.model, msg = null;
+      for (let turn = 0; turn < 5; turn++) {
+        const stream = ai.client.beta.messages.stream({
+          model: ai.model, max_tokens: 64000,
+          betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+          output_config: { effort: 'medium' },
+          system: NEWS_SYSTEM, messages,
+          tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 10 }],
+        });
+        for await (const ev of stream) {
+          if (ev.type === 'content_block_start' && ev.content_block && ev.content_block.type === 'server_tool_use') { searches++; prog(`🔎 กำลังค้นเว็บ (ครั้งที่ ${searches})...`); }
+          else if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') { chars += ev.delta.text.length; prog(`✍️ กำลังเรียบเรียงข้อมูลข่าว... (${chars.toLocaleString()} ตัวอักษร)`); }
+        }
+        msg = await stream.finalMessage();
+        model = msg.model;
+        const u = msg.usage || {};
+        inTok += u.input_tokens || 0; outTok += u.output_tokens || 0;
+        cost += aiCost(msg.model, u) + ((u.server_tool_use && u.server_tool_use.web_search_requests) || 0) * 0.01; // ค้นเว็บ $10 / 1,000 ครั้ง
+        text += msg.content.filter(x => x.type === 'text').map(x => x.text).join('');
+        if (msg.stop_reason === 'refusal') throw new Error('AI ปฏิเสธคำขอครั้งนี้ ลองใหม่อีกครั้ง');
+        // การค้นเว็บหลายรอบอาจพัก (pause_turn) → ส่งต่อเพื่อให้ทำต่อจากเดิม
+        if (msg.stop_reason !== 'pause_turn') break;
+        messages.push({ role: 'assistant', content: msg.content });
+      }
+      const a = text.indexOf('{'), z = text.lastIndexOf('}');
+      let data;
+      try { data = cleanNews(JSON.parse(text.slice(a, z + 1))); } catch { throw new Error('อ่านผลลัพธ์จาก AI ไม่ได้ ลองกดอัปเดตใหม่อีกครั้ง'); }
+      if (!data.events.length) throw new Error('AI ไม่พบข่าวในสัปดาห์นี้ ลองใหม่อีกครั้ง');
+      const old = newsReport(mon);
+      const rep = {
+        id: newsId(mon), kind: 'news', title: `ข่าวทอง ${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}`, from: mon, to: addDays(mon, 6),
+        model, text: JSON.stringify(data), inTok: (old ? old.inTok : 0) + inTok, outTok: (old ? old.outTok : 0) + outTok,
+        cost: round2(((old ? +old.cost || 0 : 0) + cost) * 1000) / 1000, createdAt: old ? old.createdAt : Date.now(), updatedAt: Date.now(),
+      };
+      await store.put('reports', rep);
+      upsert(S.reports, rep);
+      const el = $('#newsProg');
+      if (el) el.innerHTML = `<div>✓ ได้ข่าว ${data.events.length} รายการ · ค้นเว็บ ${searches} ครั้ง · ค่าใช้จ่ายครั้งนี้ ~<b>$${cost.toFixed(3)}</b></div>`;
+      else toast(`สรุปข่าวเสร็จแล้ว ✓ (${data.events.length} ข่าว)`, 4000);
+      if (tab === 'news') { renderNewsAi(); if (el) { closeModal(); toast(`สรุปข่าวเสร็จแล้ว ✓ ${data.events.length} ข่าว · ~$${cost.toFixed(3)}`, 4000); } }
+    } catch (err) {
+      console.error(err);
+      const m = aiErrMsg(err, A);
+      const el = $('#newsProg');
+      if (el) el.innerHTML = `<div class="alert danger">⚠️ ${esc(m)}${/web.?search|tool/i.test(m) ? '<br>ถ้าเกี่ยวกับการค้นเว็บ: เปิดสิทธิ์ Web search ใน Anthropic Console (Settings → Privacy/Features)' : ''}</div>`;
+      else toast('AI: ' + m, 5000);
+    } finally {
+      newsRunning = false;
+      if (wake) wake.release().catch(() => {});
+    }
   }
 
   // =====================================================================
@@ -2941,6 +3238,10 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
 
       // --- AI โค้ช ---
       case 'ai-day': aiDay(t.dataset.date || today()); break;
+      case 'news-view': newsView = t.dataset.v; renderNews(); break;
+      case 'news-prev': newsWeek = addDays(newsWeek, -7); renderNewsAi(); break;
+      case 'news-next': newsWeek = addDays(newsWeek, 7); renderNewsAi(); break;
+      case 'ai-news': aiNews(); break;
       case 'ai-range-open': openAiRange(); break;
       case 'ai-preset': {
         const f = $('#aiRangeForm'); if (!f) break;

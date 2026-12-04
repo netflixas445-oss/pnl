@@ -476,3 +476,19 @@ details.guide p { font-size: 14px; line-height: 1.6; margin: 8px 0; }
 .news-tbl .nt-day td { text-align: left; color: var(--muted); font-size: 12px; padding-top: 12px; }
 .tv-details summary { cursor: pointer; }
 .tv-details .tv-cal { margin-top: 8px; }
+
+/* ===== 🔔 แจ้งเตือนข่าว ===== */
+.news-alert { position: fixed; z-index: 78; left: 8px; right: 8px; top: calc(env(safe-area-inset-top) + 6px); max-width: 560px; margin: 0 auto;
+  display: flex; align-items: stretch; border-radius: 14px; overflow: hidden; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); border: 1px solid; }
+.news-alert.soon { background: #3a2a07; border-color: #f59e0b; color: #fde68a; animation: naPulse 1.2s ease-in-out infinite; }
+.news-alert.out { background: #10233f; border-color: var(--accent); color: #e0f2fe; }
+.news-alert.idle { background: rgba(19, 28, 46, .96); border-color: #2b3f66; color: var(--muted); }
+.news-alert .na-main { flex: 1; text-align: left; background: none; border: 0; color: inherit; padding: 9px 12px; font-size: 14px; line-height: 1.45; cursor: pointer; }
+.news-alert .na-main small { opacity: .8; }
+.news-alert .na-x { background: none; border: 0; border-left: 1px solid rgba(255, 255, 255, .12); color: inherit; padding: 0 14px; font-size: 16px; cursor: pointer; }
+@keyframes naPulse { 50% { box-shadow: 0 0 0 4px rgba(245, 158, 11, .25), 0 8px 24px rgba(0, 0, 0, .5); } }
+.na-bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; font-size: 14px; }
+.na-bar .na-info { flex: 1; }
+.na-bar a { color: var(--accent); margin-left: 4px; }
+.na-bar .btn { flex-shrink: 0; }
+

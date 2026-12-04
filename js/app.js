@@ -149,7 +149,8 @@
   // ค่าที่แยกตามเครื่อง (สกุลเงินที่แสดง, บัญชีที่เลือก, ค่าล่าสุดในฟอร์ม)
   const PREF_KEY = 'ma3-prefs';
   const hadPrefs = (() => { try { return !!localStorage.getItem(PREF_KEY); } catch { return false; } })();
-  const P = { cur: 'THB', account: 'all', lastCur: 'USD', lastCashCur: 'THB', lastTradeCur: 'USD', riskVal: 1, riskMode: 'pct', tradeKind: 'all', aiTest: false };
+  const P = { cur: 'THB', account: 'all', lastCur: 'USD', lastCashCur: 'THB', lastTradeCur: 'USD', riskVal: 1, riskMode: 'pct', tradeKind: 'all', aiTest: false,
+    nAlert: { on: true, leads: [5], all: false, sound: true, notif: false } }; // nAlert = แจ้งเตือนก่อนข่าว
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY)) || {};
     for (const k of ['cur', 'lastCur', 'lastCashCur', 'lastTradeCur']) if (p[k] === 'USD' || p[k] === 'THB') P[k] = p[k];
@@ -158,6 +159,11 @@
     if (p.riskMode === 'usd' || p.riskMode === 'pct') P.riskMode = p.riskMode;
     if (['all', 'real', 'test'].includes(p.tradeKind)) P.tradeKind = p.tradeKind;
     P.aiTest = p.aiTest === true;
+    if (p.nAlert && typeof p.nAlert === 'object') {
+      const n = p.nAlert;
+      const leads = (Array.isArray(n.leads) ? n.leads : []).map(Number).filter(x => Number.isInteger(x) && x >= 1 && x <= 180).slice(0, 4);
+      P.nAlert = { on: n.on !== false, leads: Array.isArray(n.leads) ? leads : [5], all: n.all === true, sound: n.sound !== false, notif: n.notif === true };
+    }
   } catch { /* ignore */ }
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(P)); } catch { /* ignore */ } };
 
@@ -1205,6 +1211,8 @@
         </div>
       </section>
 
+      ${naSettingsHtml()}
+
       <section class="card">
         <h3>📥 นำเข้าจาก MT5</h3>
         <p class="muted small">MT5 บนคอม → หน้าต่าง Toolbox แท็บ <b>History</b> → คลิกขวา → <b>Report</b> → <b>HTML</b> แล้วเลือกไฟล์ที่ได้<br>
@@ -1262,7 +1270,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.16</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.17</p>`;
   }
 
   // =====================================================================
@@ -2731,6 +2739,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
         <button data-act="news-view" data-v="table" class="${newsView === 'table' ? 'active' : ''}">📋 ตารางรายวัน</button>
         <button data-act="news-view" data-v="guide" class="${newsView === 'guide' ? 'active' : ''}">📘 คู่มือข่าว</button>
       </div>
+      ${naBarHtml()}
       <div id="newsBody"></div>`;
     if (newsView === 'guide') return renderNewsGuide();
     if (!reload && S.reportsLoaded) return renderNewsBody();
@@ -3000,6 +3009,7 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
       };
       await store.put('reports', rep);
       upsert(S.reports, rep);
+      if (mon === mondayOf(today())) { naEvents = data.events; naCheck(); }
       const el = $('#newsProg');
       const done = `สรุปข่าวเสร็จแล้ว ✓ ${got} ข่าว · ~$${cost.toFixed(3)}`;
       if (tab === 'news' && newsWeek === mon) { renderNewsBody(); if (el) closeModal(); toast(done, 4000); }
@@ -3016,6 +3026,165 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
       if (wake) wake.release().catch(() => {});
     }
   }
+
+  // =====================================================================
+  //  🔔 แจ้งเตือนก่อนข่าวออก (ทำงานขณะเปิดแอปอยู่บนหน้าจอ รวมหน้าใส่ PIN)
+  //  ใช้เวลาข่าวจาก AI สรุปของสัปดาห์นี้ · ตั้งค่าแยกแต่ละเครื่อง (P.nAlert)
+  // =====================================================================
+  const NA_FIRED = 'ma3-news-fired';
+  let naEvents = [], naTimer = null, naTick = null, naWake = null, naWait = false, naAudio = null, naCur = null;
+  const naDismissed = new Set();
+  const evTs = e => (e.time ? Date.parse(`${e.date}T${e.time}:00+07:00`) : NaN); // เวลาข่าวเป็นเวลาไทยเสมอ
+  const evKey = e => `${e.date} ${e.time} ${e.titleEn || e.title}`;
+  const parseLeads = v => [...new Set(String(v || '').split(/[^\d]+/).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 180))].sort((a, b) => b - a).slice(0, 4);
+  const naList = () => (P.nAlert.on ? naEvents.filter(e => (P.nAlert.all || e.importance === 'high') && Number.isFinite(evTs(e))) : []);
+  const naFiredGet = () => { try { return JSON.parse(localStorage.getItem(NA_FIRED)) || {}; } catch { return {}; } };
+  const naFiredSet = f => { try { localStorage.setItem(NA_FIRED, JSON.stringify(f)); } catch { /* ignore */ } };
+  function fmtLeft(ms) {
+    const s = Math.max(0, Math.round(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return h ? `${h} ชม. ${m} นาที` : `${m}:${String(s % 60).padStart(2, '0')} นาที`;
+  }
+
+  // โหลดข่าวของสัปดาห์นี้ (อ่านเอกสารเดียว ไม่ต้องโหลดรายงานทั้งหมด)
+  async function naLoad() {
+    if (!store) return;
+    try {
+      const r = cleanReport(await store.get('reports', newsId(mondayOf(today()))));
+      let evs = [];
+      if (r) { try { evs = cleanNews(JSON.parse(r.text)).events; } catch { /* ignore */ } }
+      naEvents = evs;
+    } catch (err) { console.warn('news alert load', err); }
+    naCheck();
+  }
+  function naStart() {
+    if (!naTimer) naTimer = setInterval(naCheck, 15000);
+    if (!naStart.reload) naStart.reload = setInterval(naLoad, 10 * 60000); // เผื่อสรุปข่าวจากอีกเครื่อง / ข้ามสัปดาห์
+    naLoad();
+  }
+
+  function naCheck() {
+    const now = Date.now(), list = naList(), leads = P.nAlert.leads;
+    if (list.length && leads.length) {
+      const fired = naFiredGet(); let dirty = false;
+      for (const e of list) {
+        const ts = evTs(e), k = evKey(e), last = +fired[k] || 0;
+        // เตือนเมื่อผ่านจุดเตือนจุดใดจุดหนึ่ง "หลัง" การเตือนครั้งล่าสุดของข่าวนี้
+        // (หลายจุดถึงพร้อมกัน เช่นเพิ่งเปิดแอป หรือเพิ่มนาทีใหม่ → เตือนครั้งเดียว ไม่ซ้ำ)
+        if (leads.some(L => now >= ts - L * 60000 && now < ts && last < ts - L * 60000)) { fired[k] = now; dirty = true; naFire(e, ts); }
+      }
+      if (dirty) { for (const k of Object.keys(fired)) if (fired[k] < now - 2 * 86400000) delete fired[k]; naFiredSet(fired); }
+    }
+    // แถบเตือน: ข่าวที่ใกล้ที่สุดในช่วง [ก่อนข่าว ตามระยะเตือนที่ไกลสุด, หลังข่าว 3 นาที]
+    const maxLead = Math.max(0, ...leads) * 60000;
+    const cur = list.map(e => ({ e, ts: evTs(e) })).filter(x => now >= x.ts - maxLead && now < x.ts + 3 * 60000 && !naDismissed.has(evKey(x.e))).sort((a, b) => a.ts - b.ts)[0];
+    naCur = cur || null;
+    naDraw();
+    const bar = $('#naBar'); if (bar && tab === 'news') bar.outerHTML = naBarHtml();
+  }
+
+  // วาดแถบเตือนด้านบน (อยู่เหนือหน้าใส่ PIN)
+  function naDraw() {
+    let el = $('#newsAlert');
+    const next = naWait && !naCur ? naList().map(e => ({ e, ts: evTs(e) })).filter(x => x.ts > Date.now()).sort((a, b) => a.ts - b.ts)[0] : null;
+    if (!naCur && !naWait) { if (el) el.remove(); if (naTick) { clearInterval(naTick); naTick = null; } return; }
+    if (!el) { el = document.createElement('div'); el.id = 'newsAlert'; el.className = 'news-alert'; document.body.appendChild(el); }
+    const now = Date.now();
+    if (naCur) {
+      const { e, ts } = naCur, out = now >= ts;
+      el.className = `news-alert ${out ? 'out' : 'soon'}`;
+      el.innerHTML = `<button class="na-main" data-act="na-open" data-d="${e.date}" data-t="${e.time}">
+          <b>${out ? '📢 ข่าวออกแล้ว' : `🔔 อีก ${fmtLeft(ts - now)}`}</b> · ${e.time} น. ${e.importance === 'high' ? '🔥' : ''}<br>
+          <span>${esc(e.title || e.titleEn)}</span> <small>คาด ${esc(e.forecast || '-')} · ก่อน ${esc(e.previous || '-')}</small></button>
+        <button class="na-x" data-act="na-x" data-k="${esc(evKey(e))}" aria-label="ปิด">✕</button>`;
+    } else {
+      el.className = 'news-alert idle';
+      el.innerHTML = `<button class="na-main" data-act="na-wait"><b>🔔 โหมดรอข่าว</b> · จอไม่ดับ ·
+        ${next ? `ถัดไป ${esc(next.e.title || next.e.titleEn)} ${wdOf(next.e.date)} ${next.e.time} น. (อีก ${fmtLeft(next.ts - now)})` : 'ไม่มีข่าวที่ต้องเตือนในสัปดาห์นี้'}
+        <small>· แตะเพื่อปิด</small></button>`;
+    }
+    if (!naTick) naTick = setInterval(naDraw, 1000);
+  }
+
+  // เตือน: เสียง + สั่น + ป๊อปอัปแจ้งเตือน
+  function naFire(e, ts) {
+    const mins = Math.max(1, Math.round((ts - Date.now()) / 60000));
+    if (P.nAlert.sound) naBeep();
+    try { if (navigator.vibrate) navigator.vibrate([500, 200, 500, 200, 500]); } catch { /* ignore */ }
+    if (P.nAlert.notif && 'Notification' in window && Notification.permission === 'granted') {
+      const title = `🔔 อีก ${mins} นาที: ${e.title || e.titleEn}`;
+      const opt = { body: `${e.time} น. · คาด ${e.forecast || '-'} · ครั้งก่อน ${e.previous || '-'}`, tag: 'news-' + evKey(e), renotify: true, icon: 'icons/icon-192.png', vibrate: [500, 200, 500] };
+      const sw = navigator.serviceWorker && navigator.serviceWorker.controller ? navigator.serviceWorker.ready : null;
+      (sw ? sw.then(reg => reg.showNotification(title, opt)) : Promise.reject()).catch(() => { try { new Notification(title, opt); } catch { /* Android ต้องใช้ผ่าน service worker */ } });
+    }
+  }
+  // เสียงเตือนสร้างเอง (ไม่ต้องโหลดไฟล์) — เบราว์เซอร์ต้องการให้ผู้ใช้แตะหน้าจอสักครั้งก่อนเล่นเสียงได้
+  function naAudioUnlock() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      if (!naAudio) naAudio = new AC();
+      if (naAudio.state === 'suspended') naAudio.resume().catch(() => {});
+    } catch { /* ignore */ }
+  }
+  function naBeep() {
+    try {
+      naAudioUnlock(); if (!naAudio) return;
+      const t0 = naAudio.currentTime + 0.05;
+      [0, 0.35, 0.7, 1.4, 1.75, 2.1].forEach(dt => {
+        const o = naAudio.createOscillator(), g = naAudio.createGain();
+        o.type = 'sine'; o.frequency.value = 988;
+        g.gain.setValueAtTime(0.0001, t0 + dt); g.gain.exponentialRampToValueAtTime(0.6, t0 + dt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 0.25);
+        o.connect(g).connect(naAudio.destination); o.start(t0 + dt); o.stop(t0 + dt + 0.3);
+      });
+    } catch { /* ignore */ }
+  }
+
+  // โหมดรอข่าว: กันจอดับขณะเปิดแอป
+  async function naWaitToggle(on = !naWait) {
+    naWait = on;
+    if (on) {
+      naAudioUnlock();
+      try { if (navigator.wakeLock && (!naWake || naWake.released)) naWake = await navigator.wakeLock.request('screen'); }
+      catch { toast('เครื่องนี้กันจอดับไม่ได้ — ตั้งเวลาปิดหน้าจอของมือถือให้นานขึ้นแทน', 4000); }
+      toast('🔔 เปิดโหมดรอข่าว: จอจะไม่ดับขณะเปิดแอปนี้');
+    } else {
+      if (naWake) { naWake.release().catch(() => {}); naWake = null; }
+      toast('ปิดโหมดรอข่าวแล้ว');
+    }
+    naCheck();
+  }
+
+  // แถบสถานะการเตือนในแท็บข่าว
+  function naBarHtml() {
+    const a = P.nAlert;
+    if (!a.on) return `<div class="na-bar card" id="naBar"><span>🔕 ปิดการเตือนข่าวอยู่</span><a href="#" data-act="na-settings">เปิดที่ตั้งค่า</a></div>`;
+    const next = naList().map(e => ({ e, ts: evTs(e) })).filter(x => x.ts > Date.now()).sort((x, y) => x.ts - y.ts)[0];
+    return `<div class="na-bar card" id="naBar">
+      <div class="na-info">🔔 เตือนก่อน <b>${a.leads.join(', ') || '-'}</b> นาที · ${a.all ? 'ทุกข่าว' : 'เฉพาะข่าว 🔥'} <a href="#" data-act="na-settings">ตั้งค่า</a>
+        <div class="muted small">${!naEvents.length ? 'ยังไม่มีข้อมูลข่าวสัปดาห์นี้ — กด "สรุปทั้งสัปดาห์" ก่อน การเตือนจึงจะทำงาน'
+          : next ? `ถัดไป: ${esc(next.e.title || next.e.titleEn)} · ${wdOf(next.e.date)} ${next.e.time} น. (อีก ${fmtLeft(next.ts - Date.now())})` : 'ไม่มีข่าวที่ต้องเตือนแล้วในสัปดาห์นี้'}</div></div>
+      <button class="btn small ${naWait ? 'primary' : ''}" data-act="na-wait">${naWait ? '🔔 รอข่าว: เปิด' : '🔔 โหมดรอข่าว'}</button>
+    </div>`;
+  }
+
+  function naSettingsHtml() {
+    const a = P.nAlert, perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    return `<section class="card" id="naSettings">
+      <h3>🔔 แจ้งเตือนก่อนข่าวออก <small>(เฉพาะเครื่องนี้)</small></h3>
+      <p class="muted small">ทำงานเมื่อ<b>เปิดแอปอยู่บนหน้าจอ</b> (รวมตอนหน้าใส่ PIN) · ถ้าออกจากแอปหรือปิดจอจะไม่เตือน — ใช้ "🔔 โหมดรอข่าว" ในแท็บข่าวเพื่อกันจอดับ · ใช้เวลาข่าวจาก AI สรุปของสัปดาห์นี้</p>
+      <label class="check"><input type="checkbox" id="naOn" ${a.on ? 'checked' : ''}> เปิดการเตือนข่าว</label>
+      <label class="lbl" style="margin-top:10px">เตือนก่อนข่าวออก (นาที) <small class="muted">ใส่ได้หลายค่า คั่นด้วย , เช่น 10, 5</small></label>
+      <input id="naLeads" class="full-sel" type="text" inputmode="numeric" value="${a.leads.join(', ')}" placeholder="5">
+      <div class="chips quick">${[3, 5, 10, 15, 30].map(m => `<button class="chip ${a.leads.includes(m) ? 'on' : ''}" data-act="na-lead" data-m="${m}">${m} นาที</button>`).join('')}</div>
+      <label class="lbl">ข่าวที่เตือน</label>
+      <select id="naAll" class="full-sel"><option value="high" ${a.all ? '' : 'selected'}>เฉพาะข่าวแรง 🔥</option><option value="all" ${a.all ? 'selected' : ''}>ทุกข่าวในรายการ</option></select>
+      <label class="check"><input type="checkbox" id="naSound" ${a.sound ? 'checked' : ''}> เสียงเตือน</label>
+      <label class="check"><input type="checkbox" id="naNotif" ${a.notif && perm === 'granted' ? 'checked' : ''} ${perm === 'unsupported' ? 'disabled' : ''}> ป๊อปอัปแจ้งเตือนของระบบ
+        <small class="muted">${perm === 'granted' ? '(อนุญาตแล้ว)' : perm === 'denied' ? '(ถูกบล็อก — เปิดสิทธิ์ Notifications ในตั้งค่าเว็บไซต์ของ Chrome)' : perm === 'unsupported' ? '(เบราว์เซอร์นี้ไม่รองรับ)' : '(จะขออนุญาตเมื่อติ๊ก)'}</small></label>
+      <p class="muted small">การสั่นทำงานบน Android เท่านั้น · ถ้ามือถือปิดเสียงอยู่ เสียงเตือนอาจไม่ดัง</p>
+      <div class="actions left"><button class="btn" data-act="na-test">🔊 ทดสอบการเตือน</button></div>
+    </section>`;
+  }
+  function naSave() { savePrefs(); naCheck(); }
 
   // =====================================================================
   //  backup
@@ -3346,6 +3515,25 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
         break;
       }
       case 'ai-news': aiNews(t.dataset.day || ''); break;
+      case 'na-wait': naWaitToggle(); break;
+      case 'na-x': naDismissed.add(t.dataset.k || ''); naCheck(); break;
+      case 'na-open': { // แตะแถบเตือน: ไปการ์ดข่าวนั้น
+        if (locked) break;
+        if (modalOpen()) closeModal();
+        const d = t.dataset.d || today();
+        tab = 'news'; newsView = 'ai'; newsWeek = mondayOf(d); newsDay = d; render(); window.scrollTo(0, 0);
+        setTimeout(() => { const c = document.getElementById(`nc-${d}-${t.dataset.t || 'x'}`); if (c) c.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 700);
+        break;
+      }
+      case 'na-settings': tab = 'settings'; render(); setTimeout(() => { const s = $('#naSettings'); if (s) s.scrollIntoView({ block: 'start' }); }, 50); break;
+      case 'na-lead': {
+        const m = +t.dataset.m, l = P.nAlert.leads;
+        P.nAlert.leads = l.includes(m) ? l.filter(x => x !== m) : parseLeads([...l, m].join(','));
+        naSave(); const i = $('#naLeads'); if (i) i.value = P.nAlert.leads.join(', ');
+        $$('[data-act="na-lead"]').forEach(b => b.classList.toggle('on', P.nAlert.leads.includes(+b.dataset.m)));
+        break;
+      }
+      case 'na-test': naAudioUnlock(); naFire({ date: today(), time: nowTime(), title: 'ทดสอบการเตือนข่าว', forecast: '-', previous: '-' }, Date.now() + (P.nAlert.leads[0] || 5) * 60000); toast('🔔 ทดสอบการเตือนแล้ว (เสียง/สั่น/ป๊อปอัปตามที่ตั้งไว้)'); break;
       case 'ai-range-open': openAiRange(); break;
       case 'ai-preset': {
         const f = $('#aiRangeForm'); if (!f) break;
@@ -3499,6 +3687,23 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
     else if (id === 'tfKind') { P.tradeKind = e.target.value; savePrefs(); pages.trades = 1; renderTradesBody(); }
     else if (id === 'aiTest') { P.aiTest = e.target.checked; savePrefs(); toast(P.aiTest ? 'รวมออเดอร์ทดสอบในการวิเคราะห์ ✓' : 'วิเคราะห์เฉพาะออเดอร์จริง'); }
     else if (id === 'mt5File') { readMt5File(e.target.files[0]); e.target.value = ''; }
+    else if (id === 'naOn') { P.nAlert.on = e.target.checked; naSave(); toast(P.nAlert.on ? 'เปิดการเตือนข่าว ✓' : 'ปิดการเตือนข่าวแล้ว'); }
+    else if (id === 'naAll') { P.nAlert.all = e.target.value === 'all'; naSave(); }
+    else if (id === 'naSound') { P.nAlert.sound = e.target.checked; naSave(); if (P.nAlert.sound) naAudioUnlock(); }
+    else if (id === 'naLeads') {
+      P.nAlert.leads = parseLeads(e.target.value); naSave(); e.target.value = P.nAlert.leads.join(', ');
+      $$('[data-act="na-lead"]').forEach(b => b.classList.toggle('on', P.nAlert.leads.includes(+b.dataset.m)));
+      toast(P.nAlert.leads.length ? `เตือนก่อน ${P.nAlert.leads.join(', ')} นาที ✓` : 'ไม่ได้ตั้งเวลาเตือน (ใส่ตัวเลข 1–180)');
+    }
+    else if (id === 'naNotif') {
+      const box = e.target;
+      if (!box.checked) { P.nAlert.notif = false; naSave(); }
+      else Promise.resolve(Notification.permission === 'granted' ? 'granted' : Notification.requestPermission()).then(p => {
+        P.nAlert.notif = p === 'granted'; naSave(); box.checked = P.nAlert.notif;
+        toast(P.nAlert.notif ? 'เปิดป๊อปอัปแจ้งเตือนแล้ว ✓' : 'ไม่ได้รับอนุญาต — เปิดสิทธิ์ Notifications ในตั้งค่าเว็บไซต์ของ Chrome', 4000);
+        if (tab === 'settings') render();
+      }).catch(() => { box.checked = false; });
+    }
     else if (id === 'pinAfter') {
       const c = pinCfg(); if (c) { c.after = +e.target.value; localStorage.setItem(PIN_KEY, JSON.stringify(c)); toast('บันทึกแล้ว ✓'); }
     }
@@ -3534,10 +3739,16 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { hiddenAt = Date.now(); return; }
     if ($('#app').classList.contains('hidden')) return;
+    // กลับเข้าแอป: ขอกันจอดับใหม่ (ระบบปล่อยเองเมื่อออกจากแอป) + โหลดเวลาข่าวล่าสุด
+    if (naWait && (!naWake || naWake.released) && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => (naWake = w), () => {});
+    naLoad();
     const cfg = pinCfg();
     if (cfg && !locked && hiddenAt && Date.now() - hiddenAt >= (cfg.after || 0) * 60000) lockApp();
     scheduleRender();
   });
+
+  // เบราว์เซอร์ให้เล่นเสียงได้หลังผู้ใช้แตะหน้าจอ: ปลดล็อกเสียงตั้งแต่แตะครั้งแรก
+  document.addEventListener('pointerdown', () => { if (P.nAlert.on && P.nAlert.sound) naAudioUnlock(); }, { passive: true });
 
   window.addEventListener('unhandledrejection', e => { console.error(e.reason); toast('เกิดข้อผิดพลาด: ' + errMsg(e.reason), 4000); });
 
@@ -3558,7 +3769,7 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
     show('loading');
     $('#loading').innerHTML = `<div class="center"><p>${esc(msg)}</p><button class="btn primary" data-act="reload">ลองใหม่</button></div>`;
   }
-  function showApp() { if (pinCfg()) lockApp(); show('app'); }
+  function showApp() { if (pinCfg()) lockApp(); show('app'); naStart(); }
 
   async function ensureAccount() {
     // ค่าตั้งค่าที่ถูกแปลงรูปแบบตอนโหลด (เช่น ลิมิตเงินบาท → USD) ให้บันทึกกลับครั้งเดียว
@@ -3616,7 +3827,7 @@ ${old.length ? `ข้อมูลเดิมของวันนี้ (อ�
         store.onAuth(async u => {
           stopWatch(); closeModal(); closeReview('none'); hideViewer(true); imgCache.clear();
           S.reports = []; S.reportsLoaded = false;
-          if (!u) { locked = false; closePin(); show('login'); return; }
+          if (!u) { locked = false; closePin(); naEvents = []; naCheck(); show('login'); return; }
           show('loading');
           try { await startCloud(); showApp(); }
           catch (err) {

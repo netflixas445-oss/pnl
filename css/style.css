@@ -455,6 +455,24 @@ details.calc[open] summary { margin-bottom: 10px; }
 .news-src a { color: var(--accent); margin-right: 4px; }
 details.guide summary { display: flex; align-items: center; gap: 6px; cursor: pointer; flex-wrap: wrap; }
 details.guide p { font-size: 14px; line-height: 1.6; margin: 8px 0; }
-.tv-box { padding: 6px; }
 .tv-cal { height: 68vh; min-height: 420px; }
 .accent { color: var(--accent); }
+.day-chips { gap: 5px; }
+.day-chips .chip { padding: 5px 10px; }
+.day-chips .chip small { font-size: 10px; background: rgba(56, 189, 248, .2); color: #bae6fd; border-radius: 99px; padding: 0 6px; }
+.day-chips .chip.is-today { border-color: rgba(56, 189, 248, .5); }
+.news-actions.row { flex-direction: row; flex-wrap: wrap; margin-bottom: 4px; }
+.news-actions.row .btn { flex: 1; }
+.news-tbl-card { padding: 8px 10px; overflow-x: auto; }
+.news-tbl { font-size: 13px; margin-bottom: 6px; }
+.news-tbl th { font-size: 12px; }
+.news-tbl th:nth-child(2) { text-align: left; }
+.news-tbl td, .news-tbl th { vertical-align: top; white-space: nowrap; padding-left: 3px; padding-right: 3px; }
+.news-tbl tr[data-act] { cursor: pointer; }
+.news-tbl tr[data-act]:active td { background: rgba(56, 189, 248, .08); }
+.news-tbl .nt-time { color: var(--accent); font-weight: 600; }
+.news-tbl .nt-title { text-align: left !important; white-space: normal; min-width: 84px; width: 100%; line-height: 1.45; }
+.news-tbl .nt-act small { display: block; font-size: 10px; }
+.news-tbl .nt-day td { text-align: left; color: var(--muted); font-size: 12px; padding-top: 12px; }
+.tv-details summary { cursor: pointer; }
+.tv-details .tv-cal { margin-top: 8px; }

@@ -1262,7 +1262,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.15</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.16</p>`;
   }
 
   // =====================================================================
@@ -2666,9 +2666,13 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   ];
   const lvTxt = n => '🔥'.repeat(n);
 
-  let newsView = 'ai';          // 'ai' | 'live' | 'guide'
+  let newsView = 'ai';          // 'ai' | 'table' | 'guide'
   let newsWeek = '';            // วันจันทร์ของสัปดาห์ที่ดู (YYYY-MM-DD)
+  let newsDay = '';             // วันที่เลือก ('' = ทั้งสัปดาห์)
   const mondayOf = d => { const [y, m, dd] = d.split('-').map(Number); const x = new Date(y, m - 1, dd); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return dstr(x); };
+  // เลือกวันเริ่มต้นของสัปดาห์: ถ้าเป็นสัปดาห์นี้และวันนี้เป็นวันทำการ → วันนี้ ไม่งั้น → ทั้งสัปดาห์
+  const newsDefaultDay = mon => { const t = today(); return mondayOf(t) === mon && t <= addDays(mon, 4) ? t : ''; };
+  const wdOf = d => TH_WD[new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)).getDay()].replace('.', '');
   const newsId = mon => `news-${mon}`;
   const DIRS = { up: ['ทองขึ้น ▲', 'pos'], down: ['ทองลง ▼', 'neg'], flat: ['ทรงตัว', ''] };
 
@@ -2692,7 +2696,19 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
         sources: (Array.isArray(e.sources) ? e.sources : []).map(safeUrl).filter(Boolean).slice(0, 4),
       };
     }).filter(Boolean).sort((a, b) => (a.date + (a.time || '99:99')).localeCompare(b.date + (b.time || '99:99')));
-    return { summary: s(j && j.summary, 800), events: evs };
+    // สรุปรายวัน { 'YYYY-MM-DD': ข้อความ }
+    const days = {};
+    if (j && j.days && typeof j.days === 'object') Object.keys(j.days).filter(k => DATE_RE.test(k)).slice(0, 7).forEach(k => { const v = s(j.days[k], 800); if (v) days[k] = v; });
+    return { summary: s(j && j.summary, 800), events: evs, days };
+  }
+  // ตัวเลขแรกในข้อความ เช่น "7.739M" → 7.739, "-0.2%" → -0.2
+  const firstNum = v => { const m = String(v || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? +m[0] : null; };
+  // ทิศทางทองจากผลจริง: ใช้ผลที่ AI สรุปก่อน ไม่งั้นเทียบผลจริงกับคาดการณ์ตามกรณี สูง/ต่ำกว่าคาด
+  function newsGoldDir(ev) {
+    if (ev.result && ev.result.dir) return ev.result.dir;
+    const a = firstNum(ev.actual), f = firstNum(ev.forecast);
+    if (!ev.actual || a == null || f == null) return '';
+    return a > f ? ev.ifHigher.dir : a < f ? ev.ifLower.dir : 'flat';
   }
   const newsReport = mon => (S.reports || []).find(r => r.id === newsId(mon));
   function newsData(mon) {
@@ -2706,28 +2722,77 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     return S.trades.filter(t => inAcc(t) && isUSD(t) && t.date === ev.date && t.time && Math.abs(toMin(t.time) - em) <= 60 && (!realOnly || t.kind === 'real')).sort(byTime);
   }
 
-  function renderNews() {
-    if (!newsWeek) newsWeek = mondayOf(today());
+  function renderNews(reload = true) {
+    if (!newsWeek) { newsWeek = mondayOf(today()); newsDay = newsDefaultDay(newsWeek); }
+    if (!['ai', 'table', 'guide'].includes(newsView)) newsView = 'ai';
     $('#view').innerHTML = `
       <div class="seg wide news-tabs">
-        <button data-act="news-view" data-v="ai" class="${newsView === 'ai' ? 'active' : ''}">🤖 สรุปสัปดาห์</button>
-        <button data-act="news-view" data-v="live" class="${newsView === 'live' ? 'active' : ''}">📡 ปฏิทินสด</button>
+        <button data-act="news-view" data-v="ai" class="${newsView === 'ai' ? 'active' : ''}">🤖 สรุปข่าว</button>
+        <button data-act="news-view" data-v="table" class="${newsView === 'table' ? 'active' : ''}">📋 ตารางรายวัน</button>
         <button data-act="news-view" data-v="guide" class="${newsView === 'guide' ? 'active' : ''}">📘 คู่มือข่าว</button>
       </div>
       <div id="newsBody"></div>`;
-    if (newsView === 'live') renderNewsLive();
-    else if (newsView === 'guide') renderNewsGuide();
-    else {
-      $('#newsBody').innerHTML = '<div class="muted small">กำลังโหลด...</div>';
-      S.reportsLoaded = false;
-      ensureReports().then(renderNewsAi, err => { const b = $('#newsBody'); if (b) b.innerHTML = `<div class="alert danger small">โหลดข้อมูลข่าวไม่สำเร็จ: ${esc(errMsg(err))}</div>`; });
-    }
+    if (newsView === 'guide') return renderNewsGuide();
+    if (!reload && S.reportsLoaded) return renderNewsBody();
+    $('#newsBody').innerHTML = '<div class="muted small">กำลังโหลด...</div>';
+    S.reportsLoaded = false;
+    ensureReports().then(renderNewsBody, err => { const b = $('#newsBody'); if (b) b.innerHTML = `<div class="alert danger small">โหลดข้อมูลข่าวไม่สำเร็จ: ${esc(errMsg(err))}</div>`; });
+  }
+  const renderNewsBody = () => (newsView === 'table' ? renderNewsTable() : newsView === 'guide' ? renderNewsGuide() : renderNewsAi());
+  function newsSetWeek(mon) { newsWeek = mon; newsDay = newsDefaultDay(mon); renderNewsBody(); }
+
+  // หัว: เลื่อนสัปดาห์ + แถบเลือกวัน
+  function newsHead(d) {
+    const sun = addDays(newsWeek, 6), isThis = newsWeek === mondayOf(today());
+    const cnt = {}; (d ? d.events : []).forEach(e => (cnt[e.date] = (cnt[e.date] || 0) + 1));
+    const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(newsWeek, i)).filter((x, i) => i < 5 || cnt[x]); // เสาร์-อาทิตย์แสดงเฉพาะถ้ามีข่าว
+    return `<div class="month-nav">
+        <button class="icon-btn" data-act="news-prev" aria-label="สัปดาห์ก่อน">‹</button>
+        <b>${fmtShort(newsWeek)} – ${fmtShort(sun)}${isThis ? ' (สัปดาห์นี้)' : ''}</b>
+        <button class="icon-btn" data-act="news-next" aria-label="สัปดาห์ถัดไป">›</button>
+      </div>
+      <div class="chips day-chips">
+        <button class="chip ${newsDay ? '' : 'on'}" data-act="news-day" data-d="">ทั้งสัปดาห์</button>
+        ${days.map(x => `<button class="chip ${newsDay === x ? 'on' : ''} ${x === today() ? 'is-today' : ''}" data-act="news-day" data-d="${x}">${wdOf(x)} ${+x.slice(8)}${cnt[x] ? `<small>${cnt[x]}</small>` : ''}</button>`).join('')}
+      </div>`;
+  }
+  const newsDayLabel = d => (d === today() ? 'วันนี้' : `${wdOf(d)} ${fmtShort(d)}`);
+
+  // ---------- 📋 ตารางรายวัน ----------
+  function renderNewsTable() {
+    const b = $('#newsBody'); if (!b) return;
+    const rep = newsReport(newsWeek), d = newsData(newsWeek);
+    const evs = (d ? d.events : []).filter(e => !newsDay || e.date === newsDay);
+    const byDay = {}; evs.forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+    const row = e => {
+      const dir = newsGoldDir(e), near = tradesNearNews(e).length;
+      return `<tr data-act="news-goto" data-d="${e.date}" data-t="${e.time}">
+        <td class="nt-time">${e.time || '--:--'}</td>
+        <td class="nt-title">${e.importance === 'high' ? '🔥 ' : ''}${esc(e.title || e.titleEn)}${near ? ' <span title="มีออเดอร์ของคุณช่วงข่าว">🎯</span>' : ''}</td>
+        <td>${esc(e.previous || '-')}</td><td>${esc(e.forecast || '-')}</td>
+        <td class="nt-act">${e.actual ? `<b class="${dir && DIRS[dir] ? DIRS[dir][1] : ''}">${esc(e.actual)}</b>${dir === 'up' ? '<small class="pos">ทอง▲</small>' : dir === 'down' ? '<small class="neg">ทอง▼</small>' : ''}` : '<span class="muted">รอผล</span>'}</td>
+      </tr>`;
+    };
+    b.innerHTML = `${newsHead(d)}
+      ${evs.length ? `<div class="card news-tbl-card"><table class="tbl news-tbl">
+        <thead><tr><th>เวลา</th><th>ข่าว</th><th>ครั้งก่อน</th><th>คาดการณ์</th><th>ผลจริง</th></tr></thead>
+        <tbody>${Object.keys(byDay).sort().map(day => `${newsDay ? '' : `<tr class="nt-day"><td colspan="5">${fmtDate(day)}</td></tr>`}${byDay[day].map(row).join('')}`).join('')}</tbody>
+      </table><div class="muted small">เวลาไทย · ผลจริงสีเขียว = ทองมีแนวโน้มขึ้น สีแดง = ลง · 🎯 = มีออเดอร์ของคุณช่วงข่าว · กดแถวเพื่อดูรายละเอียด</div></div>`
+        : `<div class="empty">${rep ? (newsDay ? `ไม่มีข่าวสำคัญใน${newsDayLabel(newsDay)} (จากข้อมูลที่สรุปไว้)` : 'อ่านข้อมูลข่าวไม่ได้ ลองอัปเดตใหม่') : 'ยังไม่มีข้อมูลข่าวของสัปดาห์นี้'}</div>`}
+      <div class="news-actions row">${newsAiButtons(rep)}</div>
+      <p class="muted small">ข้อมูลในตารางมาจาก AI สรุป — ผลจริงไม่อัปเดตเอง กดอัปเดตหลังข่าวออก</p>
+      <details class="card tv-details" id="tvDetails"><summary><b>📡 ดูแบบเต็มจาก TradingView</b> <span class="muted small">(สด · ต้องต่อเน็ต)</span></summary><div id="tvCal" class="tv-cal"></div></details>`;
+    const det = $('#tvDetails');
+    det.addEventListener('toggle', () => { if (det.open && !$('#tvCal').childElementCount) mountTvCalendar(); });
   }
 
-  function renderNewsLive() {
-    const b = $('#newsBody'); if (!b) return;
-    b.innerHTML = `<p class="muted small">ปฏิทินเศรษฐกิจสหรัฐฯ ข่าวสำคัญ แบบสดจาก TradingView (เวลาตามเครื่อง) · ต้องต่ออินเทอร์เน็ต</p>
-      <div class="card tv-box"><div id="tvCal" class="tv-cal"></div></div>`;
+  // ปุ่ม AI: เลือกวันอยู่ → สรุปเฉพาะวัน (หลัก) + ทั้งสัปดาห์ (รอง)
+  function newsAiButtons(rep) {
+    const week = `<button class="btn ${newsDay ? '' : 'primary'}" data-act="ai-news">${rep ? '🔄 อัปเดตทั้งสัปดาห์' : '🤖 สรุปทั้งสัปดาห์'}</button>`;
+    return newsDay ? `<button class="btn primary" data-act="ai-news" data-day="${newsDay}">🤖 สรุปเฉพาะ${newsDayLabel(newsDay)}</button>${week}` : week;
+  }
+
+  function mountTvCalendar() {
     // สคริปต์ของ TradingView อ่านการตั้งค่าจากเนื้อหาของแท็ก script ตัวเอง
     const c = document.createElement('div'); c.className = 'tradingview-widget-container'; c.style.height = '100%';
     const inner = document.createElement('div'); inner.className = 'tradingview-widget-container__widget'; inner.style.height = '100%';
@@ -2764,7 +2829,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     const res = ev.result, g = res && res.gold1h;
     const chg = g && g.from != null && g.to != null ? g.to - g.from : null;
     const scen = (d, label, text) => (text ? `<div class="scen"><span class="dir-badge ${DIRS[d] ? DIRS[d][1] : ''}">${DIRS[d] ? DIRS[d][0] : '?'}</span><span><b>${label}:</b> ${esc(text)}</span></div>` : '');
-    return `<div class="card news-card ${ev.importance}">
+    return `<div class="card news-card ${ev.importance}" id="nc-${ev.date}-${ev.time || 'x'}">
       <div class="news-top"><span class="time-badge">${ev.time || '--:--'} น.</span><span class="muted small">สหรัฐฯ${ev.importance === 'high' ? ' · 🔥 ข่าวแรง' : ''}</span></div>
       <h4 class="news-title">${esc(ev.title)}</h4>
       ${ev.titleEn ? `<div class="muted small">${esc(ev.titleEn)}</div>` : ''}
@@ -2798,29 +2863,26 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   function renderNewsAi() {
     const b = $('#newsBody'); if (!b) return;
     const rep = newsReport(newsWeek), d = newsData(newsWeek);
-    const sun = addDays(newsWeek, 6), isThis = newsWeek === mondayOf(today());
     const cfg = aiCfg();
+    const evs = (d ? d.events : []).filter(e => !newsDay || e.date === newsDay);
     const byDay = {};
-    (d ? d.events : []).forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
-    b.innerHTML = `
-      <div class="month-nav">
-        <button class="icon-btn" data-act="news-prev" aria-label="สัปดาห์ก่อน">‹</button>
-        <b>${fmtShort(newsWeek)} – ${fmtShort(sun)}${isThis ? ' (สัปดาห์นี้)' : ''}</b>
-        <button class="icon-btn" data-act="news-next" aria-label="สัปดาห์ถัดไป">›</button>
-      </div>
+    evs.forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+    const daySum = newsDay && d ? d.days[newsDay] : '';
+    b.innerHTML = `${newsHead(d)}
       <div class="card ai-card">
-        <div class="news-actions">
-          <button class="btn primary" data-act="ai-news">${rep ? '🔄 อัปเดตผลข่าวด้วย AI' : '🤖 สรุปข่าวทองสัปดาห์นี้ด้วย AI'}</button>
-          <span class="muted small">${rep ? `อัปเดตล่าสุด ${fmtTs(rep.updatedAt || rep.createdAt)} ${new Date(rep.updatedAt || rep.createdAt).toTimeString().slice(0, 5)} · รวม ~$${(+rep.cost || 0).toFixed(3)}` : `AI ค้นเว็บหาข่าวสำคัญ + ตัวเลขคาด/ผลจริง · ~$0.20–0.60 ต่อครั้ง (${cfg.key ? esc(AI_MODELS[cfg.model].short) : 'ยังไม่ได้ใส่ API Key'})`}</span>
+        <div class="news-actions">${newsAiButtons(rep)}
+          <span class="muted small">${rep ? `อัปเดตล่าสุด ${fmtTs(rep.updatedAt || rep.createdAt)} ${new Date(rep.updatedAt || rep.createdAt).toTimeString().slice(0, 5)} · รวม ~$${(+rep.cost || 0).toFixed(3)}` : ''}
+            ${cfg.key ? '' : ' · ยังไม่ได้ใส่ API Key'} · ประมาณ ${newsDay ? 'เฉพาะวัน ~$0.05–0.20 · ' : ''}ทั้งสัปดาห์ ~$0.20–0.60 ต่อครั้ง</span>
         </div>
-        ${d && d.summary ? `<p class="news-summary">${esc(d.summary)}</p>` : ''}
-        <p class="muted small">⚠️ ข้อมูลมาจากการค้นเว็บของ AI — ตรวจกับแหล่งข้อมูลก่อนตัดสินใจ · กดอัปเดตหลังข่าวออกเพื่อเติมผลจริง</p>
+        ${newsDay ? (daySum ? `<p class="news-summary"><b>สรุป${newsDayLabel(newsDay)}:</b> ${esc(daySum)}</p>` : '')
+          : d && d.summary ? `<p class="news-summary">${esc(d.summary)}</p>` : ''}
+        <p class="muted small">⚠️ ข้อมูลมาจากการค้นเว็บของ AI — ตรวจกับแหล่งข้อมูลก่อนตัดสินใจ · ผลจริงไม่อัปเดตเอง กดอัปเดตหลังข่าวออก</p>
       </div>
-      ${newsTradeStats()}
-      ${d && d.events.length ? Object.keys(byDay).sort().map(day => `
+      ${newsDay ? '' : newsTradeStats()}
+      ${evs.length ? Object.keys(byDay).sort().map(day => `
         <section class="day-group"><div class="day-head"><span>${fmtDate(day)}</span><span>${byDay[day].length} ข่าว</span></div>
         ${byDay[day].map(newsCard).join('')}</section>`).join('')
-        : `<div class="empty">${rep ? 'อ่านข้อมูลข่าวของสัปดาห์นี้ไม่ได้ ลองกดอัปเดตใหม่' : 'ยังไม่มีข้อมูลข่าวของสัปดาห์นี้<br>กดปุ่มด้านบนเพื่อให้ AI สรุป หรือดู "📡 ปฏิทินสด"'}</div>`}`;
+        : `<div class="empty">${rep ? (newsDay ? `ไม่มีข่าวสำคัญใน${newsDayLabel(newsDay)} (จากข้อมูลที่สรุปไว้)<br>กด "สรุปเฉพาะ${newsDayLabel(newsDay)}" เพื่อให้ AI ค้นใหม่` : 'อ่านข้อมูลข่าวของสัปดาห์นี้ไม่ได้ ลองกดอัปเดตใหม่') : 'ยังไม่มีข้อมูลข่าวของสัปดาห์นี้<br>กดปุ่มด้านบนเพื่อให้ AI สรุป'}</div>`}`;
   }
 
   // ---------- AI ค้นเว็บสรุปข่าวรายสัปดาห์ (ผลลัพธ์เป็น JSON) ----------
@@ -2848,16 +2910,37 @@ ${prev && prev.events.length ? `ข้อมูลเดิมที่เคย
   "result":null หรือ {"dir":"up|down|flat","text":"สรุปผลจริงและการตอบสนองของทอง","gold1h":{"from":ตัวเลข,"to":ตัวเลข} หรือ null},
   "sources":["URL ที่ใช้อ้างอิง"]}]}`;
   }
+  // สรุปเฉพาะวัน: ค้นแค่วันเดียว (ถูกกว่า) แล้วรวมเข้ากับข้อมูลของสัปดาห์
+  function buildNewsDayPrompt(mon, day) {
+    const prev = newsData(mon), old = prev ? prev.events.filter(e => e.date === day) : [];
+    return `วันที่: ${day} (เวลาไทย) · วันนี้ ${today()} เวลา ${nowTime()} (เวลาไทย)
+งาน: ค้นหาข่าวเศรษฐกิจของสหรัฐฯ ที่ประกาศ "เฉพาะวันที่ ${day} ตามเวลาไทย" ที่กระทบทองคำ (ความสำคัญสูง และปานกลางที่สำคัญต่อทอง) ไม่เกิน 8 ข่าว
+- ข่าวที่ประกาศแล้ว: ใส่ผลจริง (actual) และสรุปว่าทองตอบสนองอย่างไร ถ้ามีแหล่งข้อมูลยืนยันให้ใส่ราคาทองโลก (spot) ตอนประกาศและ 1 ชม. หลังประกาศ ถ้าไม่มีให้เป็น null
+- ข่าวที่ยังไม่ประกาศ: result เป็น null
+- ifHigher = กรณีตัวเลขออกมา "สูงกว่าคาด", ifLower = "ต่ำกว่าคาด" (ระวังข่าวว่างงาน/Jobless Claims ที่สูงกว่าคาดแปลว่าเศรษฐกิจแย่)
+- ถ้าวันนั้นไม่มีข่าวสหรัฐฯ ที่สำคัญ ให้ events เป็น [] และบอกใน daySummary
+${old.length ? `ข้อมูลเดิมของวันนี้ (อัปเดตให้เป็นปัจจุบัน เติมผลจริงของข่าวที่ออกแล้ว):\n${JSON.stringify(old.map(e => ({ time: e.time, titleEn: e.titleEn, forecast: e.forecast, actual: e.actual })))}` : ''}
+
+ตอบเป็น JSON ตามรูปแบบนี้เท่านั้น (date ของทุกข่าวต้องเป็น ${day}):
+{"daySummary":"สรุปข่าววันนี้ต่อทองคำ 1-2 ประโยค",
+ "events":[{"date":"${day}","time":"HH:MM","title":"ชื่อข่าวภาษาไทย","titleEn":"ชื่อภาษาอังกฤษ","importance":"high|medium",
+  "forecast":"ตัวเลขคาด","previous":"ครั้งก่อน","actual":"ผลจริง หรือ \\"\\"",
+  "impact":"กระทบทองยังไง 1-2 ประโยค",
+  "ifHigher":{"dir":"up|down","text":"เหตุผลสั้นๆ"},"ifLower":{"dir":"up|down","text":"เหตุผลสั้นๆ"},
+  "result":null หรือ {"dir":"up|down|flat","text":"สรุปผลจริงและการตอบสนองของทอง","gold1h":{"from":ตัวเลข,"to":ตัวเลข} หรือ null},
+  "sources":["URL ที่ใช้อ้างอิง"]}]}`;
+  }
 
   let newsRunning = false;
-  async function aiNews() {
+  async function aiNews(day = '') {
     if (newsRunning || aiRunning) return toast('AI กำลังทำงานอยู่ รอสักครู่');
     const cfg = aiCfg();
     if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); tab = 'settings'; render(); return; }
     const mon = newsWeek;
+    if (day && (!DATE_RE.test(day) || mondayOf(day) !== mon)) day = '';
     openModal(`
-      <h2>🤖 สรุปข่าวทอง ${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}</h2>
-      <div class="muted small">${esc(AI_MODELS[cfg.model].short)} · AI กำลังค้นเว็บ อาจใช้เวลา 1–3 นาที ปิดหน้าต่างได้ ผลจะถูกบันทึกเมื่อเสร็จ</div>
+      <h2>🤖 สรุปข่าวทอง ${day ? fmtDate(day) : `${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}`}</h2>
+      <div class="muted small">${esc(AI_MODELS[cfg.model].short)} · AI กำลังค้นเว็บ อาจใช้เวลา ${day ? '30 วินาที–2' : '1–3'} นาที ปิดหน้าต่างได้ ผลจะถูกบันทึกเมื่อเสร็จ</div>
       <div class="ai-out" id="newsProg"><div class="ai-wait">⏳ เริ่มค้นข้อมูลข่าว...</div></div>
       <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ปิด</button></div>`);
     newsRunning = true;
@@ -2866,16 +2949,16 @@ ${prev && prev.events.length ? `ข้อมูลเดิมที่เคย
     try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch { /* ignore */ }
     try {
       const ai = await aiClient(); A = ai.Anthropic;
-      const content = buildNewsPrompt(mon);
+      const content = day ? buildNewsDayPrompt(mon, day) : buildNewsPrompt(mon);
       const messages = [{ role: 'user', content }];
       let text = '', cost = 0, inTok = 0, outTok = 0, model = ai.model, msg = null;
       for (let turn = 0; turn < 5; turn++) {
         const stream = ai.client.beta.messages.stream({
           model: ai.model, max_tokens: 64000,
           betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-          output_config: { effort: 'medium' },
+          output_config: { effort: day ? 'low' : 'medium' },
           system: NEWS_SYSTEM, messages,
-          tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 10 }],
+          tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: day ? 5 : 10 }],
         });
         for await (const ev of stream) {
           if (ev.type === 'content_block_start' && ev.content_block && ev.content_block.type === 'server_tool_use') { searches++; prog(`🔎 กำลังค้นเว็บ (ครั้งที่ ${searches})...`); }
@@ -2893,9 +2976,22 @@ ${prev && prev.events.length ? `ข้อมูลเดิมที่เคย
         messages.push({ role: 'assistant', content: msg.content });
       }
       const a = text.indexOf('{'), z = text.lastIndexOf('}');
-      let data;
-      try { data = cleanNews(JSON.parse(text.slice(a, z + 1))); } catch { throw new Error('อ่านผลลัพธ์จาก AI ไม่ได้ ลองกดอัปเดตใหม่อีกครั้ง'); }
-      if (!data.events.length) throw new Error('AI ไม่พบข่าวในสัปดาห์นี้ ลองใหม่อีกครั้ง');
+      let raw;
+      try { raw = JSON.parse(text.slice(a, z + 1)); if (!raw || typeof raw !== 'object') throw 0; } catch { throw new Error('อ่านผลลัพธ์จาก AI ไม่ได้ ลองกดอัปเดตใหม่อีกครั้ง'); }
+      const prev = newsData(mon) || { summary: '', events: [], days: {} };
+      let data, got;
+      if (day) {
+        // รวมเข้าสัปดาห์: แทนที่เฉพาะข่าวของวันนั้น (ถ้า AI ไม่เจออะไรเลย เก็บของเดิมไว้)
+        const evs = cleanNews(raw).events.filter(e => e.date === day);
+        const daySum = String(raw.daySummary || '').slice(0, 800);
+        if (!evs.length && !daySum) throw new Error('AI ไม่พบข้อมูลข่าวของวันนี้ ลองใหม่อีกครั้ง');
+        got = evs.length;
+        data = cleanNews({ summary: prev.summary, events: evs.length ? prev.events.filter(e => e.date !== day).concat(evs) : prev.events, days: { ...prev.days, [day]: daySum || prev.days[day] || '' } });
+      } else {
+        data = cleanNews({ ...raw, days: prev.days });
+        if (!data.events.length) throw new Error('AI ไม่พบข่าวในสัปดาห์นี้ ลองใหม่อีกครั้ง');
+        got = data.events.length;
+      }
       const old = newsReport(mon);
       const rep = {
         id: newsId(mon), kind: 'news', title: `ข่าวทอง ${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}`, from: mon, to: addDays(mon, 6),
@@ -2905,9 +3001,10 @@ ${prev && prev.events.length ? `ข้อมูลเดิมที่เคย
       await store.put('reports', rep);
       upsert(S.reports, rep);
       const el = $('#newsProg');
-      if (el) el.innerHTML = `<div>✓ ได้ข่าว ${data.events.length} รายการ · ค้นเว็บ ${searches} ครั้ง · ค่าใช้จ่ายครั้งนี้ ~<b>$${cost.toFixed(3)}</b></div>`;
-      else toast(`สรุปข่าวเสร็จแล้ว ✓ (${data.events.length} ข่าว)`, 4000);
-      if (tab === 'news') { renderNewsAi(); if (el) { closeModal(); toast(`สรุปข่าวเสร็จแล้ว ✓ ${data.events.length} ข่าว · ~$${cost.toFixed(3)}`, 4000); } }
+      const done = `สรุปข่าวเสร็จแล้ว ✓ ${got} ข่าว · ~$${cost.toFixed(3)}`;
+      if (tab === 'news' && newsWeek === mon) { renderNewsBody(); if (el) closeModal(); toast(done, 4000); }
+      else if (el) el.innerHTML = `<div>✓ ได้ข่าว ${got} รายการ · ค้นเว็บ ${searches} ครั้ง · ค่าใช้จ่ายครั้งนี้ ~<b>$${cost.toFixed(3)}</b></div>`;
+      else toast(done, 4000);
     } catch (err) {
       console.error(err);
       const m = aiErrMsg(err, A);
@@ -3238,10 +3335,17 @@ ${prev && prev.events.length ? `ข้อมูลเดิมที่เคย
 
       // --- AI โค้ช ---
       case 'ai-day': aiDay(t.dataset.date || today()); break;
-      case 'news-view': newsView = t.dataset.v; renderNews(); break;
-      case 'news-prev': newsWeek = addDays(newsWeek, -7); renderNewsAi(); break;
-      case 'news-next': newsWeek = addDays(newsWeek, 7); renderNewsAi(); break;
-      case 'ai-news': aiNews(); break;
+      case 'news-view': newsView = t.dataset.v; renderNews(false); break;
+      case 'news-prev': newsSetWeek(addDays(newsWeek, -7)); break;
+      case 'news-next': newsSetWeek(addDays(newsWeek, 7)); break;
+      case 'news-day': newsDay = t.dataset.d || ''; renderNewsBody(); break;
+      case 'news-goto': { // จากตาราง → การ์ดรายละเอียดของข่าวนั้น
+        newsView = 'ai'; newsDay = t.dataset.d || ''; renderNews(false);
+        const key = `nc-${t.dataset.d}-${t.dataset.t || 'x'}`;
+        setTimeout(() => { const c = document.getElementById(key); if (c) c.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 60);
+        break;
+      }
+      case 'ai-news': aiNews(t.dataset.day || ''); break;
       case 'ai-range-open': openAiRange(); break;
       case 'ai-preset': {
         const f = $('#aiRangeForm'); if (!f) break;

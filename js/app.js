@@ -979,7 +979,7 @@
           <span class="grow"></span>
           ${t.pnl != null ? `<b class="${cls(tradeNet(t))}">${fmtMoney(tradeNet(t), t.currency, true)}</b>` : ''}
         </div>
-        ${t.setups.length ? `<div class="chips mini">${t.setups.map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>` : ''}
+        ${t.setups.length ? `<div class="chips mini">${sortSetups(t.setups).map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>` : ''}
         <div class="item-meta">
           ${t.time ? `<span>🕐 ${t.time}</span>` : ''}
           ${t.commission ? `<span>คอม -${fmtMoney(t.commission, t.currency)}</span>` : ''}
@@ -1209,7 +1209,7 @@
         <span class="grow"></span>${net != null ? `<b class="${cls(net)}">${fmtMoney(net, t.currency, true)}</b>` : ''}</div>
       <div class="item-meta"><span>${fmtDate(t.date)}${t.time ? ' 🕐 ' + t.time : ''}</span>
         ${r != null ? `<span class="${cls(r)}">${fmtR(r)}</span>` : ''}
-        ${t.setups.map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>
+        ${sortSetups(t.setups).map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>
       ${t.note ? `<div class="item-note">${esc(t.note)}</div>` : ''}
       <div class="rv-acts"><button class="btn small" data-act="rv-edit" data-id="${esc(t.id)}">✏️ แก้ไขออเดอร์</button>
         <button class="btn small primary" data-act="rv-ai" data-id="${esc(t.id)}">🤖 ให้ AI ดูรูปนี้</button></div>`;
@@ -1372,7 +1372,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.25</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.26</p>`;
   }
 
   // =====================================================================

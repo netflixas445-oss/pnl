@@ -67,11 +67,11 @@
   // เดากลุ่มจากชื่อ (ใช้เมื่อผู้ใช้ยังไม่ได้กำหนดเอง)
   function guessSetupGroup(name) {
     const n = String(name).toLowerCase();
-    if (/^\s*(m|h|d|w|mn)\d{1,3}\s*$|^tf\b|timeframe|ไทม์เฟรม/.test(n)) return 'tf';
+    if (/^\s*(m|h|d|w|mn)\d{1,3}\s*$|^\s*\d{1,3}\s*(m|h|d|w|mn|min)\s*$|^tf\b|timeframe|ไทม์เฟรม/.test(n)) return 'tf';
     if (/fibo|discount|premium|\bote\b|equilibrium|ดิสเคาท์|พรีเมียม/.test(n)) return 'pos';
     if (/choch|เข้าก่อน|เข้าหลัง|confirm|retest|รีเทส|จังหวะ/.test(n)) return 'timing';
     if (/trend|เทรน|สวน|ตามน้ำ|ทวน/.test(n)) return 'dir';
-    if (/(^|[^a-z])ob([^a-z]|$)|order ?block|fvg|imbalance|liquid|sweep|breakout|break out|supply|demand|zone|โซน|แนวรับ|แนวต้าน|bos/.test(n)) return 'zone';
+    if (/(^|[^a-z])ob([^a-z]|$)|order ?block|fvg|imbalance|liquid|sweep|กวาด|pdl|pdh|pwl|pwh|breakout|break out|supply|demand|zone|โซน|แนวรับ|แนวต้าน|bos/.test(n)) return 'zone';
     return 'other';
   }
   const DEFAULT_SYMBOLS = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSD'];
@@ -115,7 +115,7 @@
     if (!symbol) return null;
     return {
       id: r.id, accountId: isId(r.accountId) ? r.accountId : 'main', date: r.date, time: cleanTime(r.time), symbol, side: r.side === 'sell' ? 'sell' : 'buy',
-      setups: Array.isArray(r.setups) ? [...new Set(r.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean))].slice(0, 10) : [],
+      setups: Array.isArray(r.setups) ? [...new Set(r.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean))].slice(0, 20) : [],
       entry: optNum(r.entry), sl: optNum(r.sl), tp: optNum(r.tp), exit: optNum(r.exit), lot: optNum(r.lot),
       result: RESULT_LABEL[r.result] ? r.result : null,
       kind: r.kind === 'real' || r.kind === 'test' ? r.kind : (isId(r.mt5Id) ? 'real' : 'test'), // ✅ จริง / 🧪 ทดสอบ
@@ -301,22 +301,26 @@
   }
   function cleanSetupGroups(o) {
     const out = {};
-    for (const [k, v] of Object.entries(o || {}).slice(0, 200)) {
+    for (const [k, v] of Object.entries(o || {}).slice(0, 300)) {
       const name = String(k).trim().slice(0, 40);
-      if (name && SG_KEYS.includes(v)) out[name] = v;
+      if (name && !BAD_KEYS.has(name) && SG_KEYS.includes(v)) out[name] = v;
     }
     return out;
   }
   const MAX_FAVS = 5;
+  const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   function cleanFavs(a) {
     return (Array.isArray(a) ? a : []).map(f => {
-      const setups = Array.isArray(f && f.setups) ? [...new Set(f.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 15) : [];
+      const setups = Array.isArray(f && f.setups) ? [...new Set(f.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 20) : [];
       return { name: String((f && f.name) || setups.join(' + ')).trim().slice(0, 80), setups };
     }).filter(f => f.setups.length).slice(0, MAX_FAVS);
   }
   const favBarHtml = () => `<div class="chips sg-fav" id="setupFavs">${S.settings.setupFavs.map((f, i) => `<button type="button" class="chip fav" data-act="fav-apply" data-i="${i}" title="${esc(f.name)}">⭐ ${esc(f.name)}</button>`).join('')}
     ${S.settings.setupFavs.length < MAX_FAVS ? '<button type="button" class="chip fav-add" data-act="fav-save">＋ บันทึกที่เลือกเป็นชุดโปรด</button>' : ''}</div>`;
-  const setupGroupOf = name => S.settings.setupGroups[name] || guessSetupGroup(name);
+  const setupGroupOf = name => {
+    const sg = S.settings.setupGroups || {};
+    return Object.prototype.hasOwnProperty.call(sg, name) && SG_KEYS.includes(sg[name]) ? sg[name] : guessSetupGroup(name);
+  };
   // กลุ่มนี้เลือกได้อันเดียวหรือไม่ (อื่นๆ เลือกได้หลายอันเสมอ)
   const sgSingle = g => g !== 'other' && !((S.settings.sgMulti || {})[g] ?? SG_MULTI_DEF[g]);
   // จัด Setup เป็นกลุ่มตามลำดับ SETUP_GROUPS: [[key, [names]]] (ข้ามกลุ่มว่าง)
@@ -1049,11 +1053,12 @@
     const m = new Map();
     for (const t of list) {
       for (const k of keyFn(t)) {
-        const g = m.get(k) || { k, n: 0, w: 0, l: 0, pnl: 0, gw: 0, gl: 0, rs: [] };
+        const g = m.get(k) || { k, n: 0, np: 0, w: 0, l: 0, pnl: 0, gw: 0, gl: 0, rs: [] };
         g.n++;
         const o = tradeOutcome(t);
         if (o === 1) g.w++; else if (o === -1) g.l++;
         const v = tradeVal(t);
+        if (t.pnl != null && isUSD(t)) g.np++;
         g.pnl += v; if (v > 0) g.gw += v; else if (v < 0) g.gl -= v;
         const r = tradeR(t); if (r != null) g.rs.push(r);
         m.set(k, g);
@@ -1068,10 +1073,10 @@
     if (!rows.length) return '';
     return `<div class="tbl-scroll"><table class="tbl stat"><thead><tr><th>${title}</th><th>ออเดอร์</th><th>Win</th><th>กำไร</th><th>เฉลี่ย</th><th>PF</th><th>R เฉลี่ย</th></tr></thead><tbody>
       ${rows.map(g => {
-        const avgR = g.rs.length ? sum(g.rs) / g.rs.length : null, avg = g.pnl / g.n, few = g.n < FEW_N;
+        const avgR = g.rs.length ? sum(g.rs) / g.rs.length : null, avg = g.np ? g.pnl / g.np : null, few = g.n < FEW_N;
         const pfCls = g.gl > 0 ? (g.gw / g.gl >= 1 ? 'pos' : 'neg') : g.gw > 0 ? 'pos' : '';
         return `<tr class="${few ? 'few' : ''}"><td>${esc(g.k)}${few ? ' <small class="few-tag">ข้อมูลน้อย</small>' : ''}</td><td>${g.n}</td><td>${g.w + g.l ? fmtPct((g.w / (g.w + g.l)) * 100) : '-'}</td>
-          <td class="${cls(g.pnl)}">${fmtMoney(g.pnl, undefined, true)}</td><td class="${cls(avg)}">${fmtMoney(avg, undefined, true)}</td>
+          <td class="${cls(g.pnl)}">${fmtMoney(g.pnl, undefined, true)}</td><td class="${avg == null ? '' : cls(avg)}">${avg == null ? '-' : fmtMoney(avg, undefined, true)}</td>
           <td class="${pfCls}">${fmtPF(g)}</td><td class="${avgR == null ? '' : cls(avgR)}">${fmtR(avgR)}</td></tr>`;
       }).join('')}</tbody></table></div>`;
   }
@@ -1120,7 +1125,7 @@
           ${statRow('R เฉลี่ย', rs.length ? `<span class="${cls(sum(rs))}">${fmtR(sum(rs) / rs.length)}</span>` : '-')}
         </div>
         ${list.length ? `<details class="analysis" ${list.length >= 3 && tradeView === 'list' ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
-          <p class="muted small stat-note">เฉลี่ย = กำไรเฉลี่ยต่อออเดอร์ (ตัวบอกว่าทำเงินจริงไหม) · PF = กำไรรวม ÷ ขาดทุนรวม (มากกว่า 1 = ได้กำไร) · แถวจาง = น้อยกว่า ${FEW_N} ออเดอร์ ยังสรุปไม่ได้</p>
+          <p class="muted small stat-note">เฉลี่ย = กำไรเฉลี่ยต่อออเดอร์ที่มีผลกำไร/ขาดทุน (ตัวบอกว่าทำเงินจริงไหม) · PF = กำไรรวม ÷ ขาดทุนรวม (มากกว่า 1 = ได้กำไร) · แถวจาง = น้อยกว่า ${FEW_N} ออเดอร์ ยังสรุปไม่ได้</p>
           ${setupTables(list)}
           ${ckTables(list)}
           ${timed.length ? `${statTable('Session', groupStats(timed, t => [SESS_LABEL[sessionOf(t.time)]]))}
@@ -1351,7 +1356,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.23</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.24</p>`;
   }
 
   // =====================================================================
@@ -3799,12 +3804,20 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         const inp = $('#newSetup'), v = inp.value.trim().slice(0, 40);
         if (!v) return toast('พิมพ์ชื่อ Setup ก่อน');
         if (S.settings.setups.some(s => s.toLowerCase() === v.toLowerCase())) return toast('มี Setup นี้แล้ว');
+        if (BAD_KEYS.has(v)) return toast('ใช้ชื่อนี้ไม่ได้');
+        if (S.settings.setups.length >= 50) return toast('Setup ครบ 50 อันแล้ว — ลบอันที่ไม่ใช้ก่อน');
         const g = $('#newSetupG') ? $('#newSetupG').value : '';
         S.settings.setups.push(v);
         S.settings.setupGroups = { ...S.settings.setupGroups, [v]: SG_KEYS.includes(g) ? g : guessSetupGroup(v) };
         saveSettings(); render(); toast(`เพิ่มแล้ว ✓ · กลุ่ม${SG_PLAIN[setupGroupOf(v)]}`); break;
       }
-      case 'rm-setup': S.settings.setups = S.settings.setups.filter(s => s !== t.dataset.v); saveSettings(); render(); break;
+      case 'rm-setup': {
+        const v = t.dataset.v;
+        S.settings.setups = S.settings.setups.filter(s => s !== v);
+        // จำกลุ่มไว้ถ้ายังมีออเดอร์ที่ใช้ Setup นี้ (ตารางวิเคราะห์จะได้อยู่กลุ่มเดิม) ไม่งั้นลบทิ้ง
+        if (!S.trades.some(x => x.setups.includes(v))) { const { [v]: _, ...rest } = S.settings.setupGroups; S.settings.setupGroups = rest; }
+        saveSettings(); render(); break;
+      }
       case 'mv-setup': {
         const v = t.dataset.v, cur = setupGroupOf(v);
         openModal(`<h2>ย้าย "${esc(v)}" ไปกลุ่ม</h2>
@@ -3837,9 +3850,10 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         toast('บันทึกชุดโปรดแล้ว ⭐'); break;
       }
       case 'fav-rm': {
-        const i = +t.dataset.i, f = S.settings.setupFavs[i]; if (!f) break;
+        const f = S.settings.setupFavs[+t.dataset.i]; if (!f) break;
+        const key = sortSetups(f.setups).join('|');
         if (!(await confirmBox(`ลบชุดโปรด "${f.name}"?`, 'ลบ'))) break;
-        S.settings.setupFavs = S.settings.setupFavs.filter((_, j) => j !== i); saveSettings(); render(); break;
+        S.settings.setupFavs = S.settings.setupFavs.filter(x => sortSetups(x.setups).join('|') !== key); saveSettings(); render(); break;
       }
       case 'sg-multi': {
         const g = t.dataset.g; if (!SG_KEYS.includes(g) || g === 'other') break;

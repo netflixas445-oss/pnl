@@ -309,13 +309,26 @@
   }
   const MAX_FAVS = 5;
   const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  // v2.25: ชุดโปรดจำฝั่ง BUY/SELL (side) — ชุดเก่าที่ใส่ "BUY"/"SELL" เป็น Setup จะถูกแปลงเป็น side ให้อัตโนมัติ
+  const SIDE_SETUP_RE = /^[^a-z0-9ก-๙]*(buy|sell)[^a-z0-9ก-๙]*$/i;
+  const sideOfSetup = s => { const m = SIDE_SETUP_RE.exec(String(s)); return m ? m[1].toLowerCase() : null; };
+  const SIDE_ICON = { buy: '🟢 ', sell: '🔴 ' };
+  let favsMigrated = false;
   function cleanFavs(a) {
     return (Array.isArray(a) ? a : []).map(f => {
-      const setups = Array.isArray(f && f.setups) ? [...new Set(f.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 20) : [];
-      return { name: String((f && f.name) || setups.join(' + ')).trim().slice(0, 80), setups };
+      let setups = Array.isArray(f && f.setups) ? [...new Set(f.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 20) : [];
+      let side = f && (f.side === 'buy' || f.side === 'sell') ? f.side : null, name = String((f && f.name) || '').trim();
+      const sideTags = setups.filter(s => sideOfSetup(s));
+      if (sideTags.length) {
+        if (!side) { const sides = [...new Set(sideTags.map(sideOfSetup))]; if (sides.length === 1) side = sides[0]; }
+        setups = setups.filter(s => !sideOfSetup(s));
+        name = ''; favsMigrated = true;
+      }
+      return { name: (name || setups.join(' + ')).slice(0, 80), setups, side };
     }).filter(f => f.setups.length).slice(0, MAX_FAVS);
   }
-  const favBarHtml = () => `<div class="chips sg-fav" id="setupFavs">${S.settings.setupFavs.map((f, i) => `<button type="button" class="chip fav" data-act="fav-apply" data-i="${i}" title="${esc(f.name)}">⭐ ${esc(f.name)}</button>`).join('')}
+  const favKey = f => `${f.side || ''}:${sortSetups(f.setups).join('|')}`;
+  const favBarHtml = () => `<div class="chips sg-fav" id="setupFavs">${S.settings.setupFavs.map((f, i) => `<button type="button" class="chip fav" data-act="fav-apply" data-i="${i}" title="${esc(f.name)}">⭐ ${SIDE_ICON[f.side] || ''}${esc(f.name)}</button>`).join('')}
     ${S.settings.setupFavs.length < MAX_FAVS ? '<button type="button" class="chip fav-add" data-act="fav-save">＋ บันทึกที่เลือกเป็นชุดโปรด</button>' : ''}</div>`;
   const setupGroupOf = name => {
     const sg = S.settings.setupGroups || {};
@@ -332,7 +345,10 @@
     if (posNum(m.rate)) s.rate = +m.rate;
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
     if (m.setupGroups && typeof m.setupGroups === 'object' && !Array.isArray(m.setupGroups)) s.setupGroups = cleanSetupGroups(m.setupGroups);
-    if (Array.isArray(m.setupFavs)) s.setupFavs = cleanFavs(m.setupFavs);
+    if (Array.isArray(m.setupFavs)) {
+      favsMigrated = false; s.setupFavs = cleanFavs(m.setupFavs);
+      if (favsMigrated) { favsMigrated = false; setTimeout(saveSettings, 0); }
+    }
     if (m.sgMulti && typeof m.sgMulti === 'object') s.sgMulti = Object.fromEntries(SG_KEYS.filter(g => typeof m.sgMulti[g] === 'boolean').map(g => [g, m.sgMulti[g]]));
     if (Array.isArray(m.setups)) {
       s.sgVer = Math.max(+m.sgVer || 0, 1);
@@ -1322,8 +1338,8 @@
         <div class="inline sg-add"><input id="newSetup" type="text" maxlength="40" placeholder="เพิ่ม Setup ใหม่">
           <select id="newSetupG" aria-label="กลุ่ม"><option value="">กลุ่ม: อัตโนมัติ</option>${SETUP_GROUPS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
           <button class="btn" data-act="add-setup">เพิ่ม</button></div>
-        <div class="sg-h fav-h">⭐ ชุดโปรด <small class="muted">(สร้างได้ในฟอร์มออเดอร์: เลือก Setup แล้วกด "＋ บันทึกที่เลือกเป็นชุดโปรด" · สูงสุด ${MAX_FAVS} ชุด)</small></div>
-        ${S.settings.setupFavs.length ? `<div class="fav-list">${S.settings.setupFavs.map((f, i) => `<div class="fav-row"><span>⭐ ${esc(f.name)}</span><button class="chip-x" data-act="fav-rm" data-i="${i}" aria-label="ลบชุดโปรด">✕</button></div>`).join('')}</div>` : '<p class="muted small">ยังไม่มี</p>'}
+        <div class="sg-h fav-h">⭐ ชุดโปรด <small class="muted">(สร้างได้ในฟอร์มออเดอร์: เลือก BUY/SELL และ Setup แล้วกด "＋ บันทึกที่เลือกเป็นชุดโปรด" · สูงสุด ${MAX_FAVS} ชุด)</small></div>
+        ${S.settings.setupFavs.length ? `<div class="fav-list">${S.settings.setupFavs.map((f, i) => `<div class="fav-row"><span>⭐ ${SIDE_ICON[f.side] || ''}${esc(f.name)}</span><button class="chip-x" data-act="fav-rm" data-i="${i}" aria-label="ลบชุดโปรด">✕</button></div>`).join('')}</div>` : '<p class="muted small">ยังไม่มี</p>'}
       </section>
 
       ${ckSettingsHtml()}
@@ -1356,7 +1372,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.24</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.25</p>`;
   }
 
   // =====================================================================
@@ -3835,25 +3851,31 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         const f = S.settings.setupFavs[+t.dataset.i], box = $('#setupChips'); if (!f || !box) break;
         const chips = $$('.chip', box);
         chips.forEach(b => b.classList.toggle('on', f.setups.includes(b.dataset.v)));
+        const sideSeg = $('#tradeForm .seg[data-name="side"]');
+        if (f.side && sideSeg) {
+          $$('button', sideSeg).forEach(b => b.classList.toggle('active', b.dataset.v === f.side));
+          $('input[type=hidden]', sideSeg).value = f.side; updateRR();
+        }
         const miss = f.setups.filter(s => !chips.some(b => b.dataset.v === s));
         toast(miss.length ? `เลือกชุดแล้ว · ไม่พบ: ${miss.join(', ')} (ถูกลบจากรายการ)` : 'เลือกชุดโปรดแล้ว ✓'); break;
       }
       case 'fav-save': {
-        const sel = sortSetups($$('#setupChips .chip.on').map(b => b.dataset.v));
+        const sel = sortSetups($$('#setupChips .chip.on').map(b => b.dataset.v).filter(s => !sideOfSetup(s)));
         if (!sel.length) return toast('เลือก Setup ก่อน แล้วค่อยกดบันทึกเป็นชุดโปรด');
-        const key = sel.join('|');
-        if (S.settings.setupFavs.some(f => sortSetups(f.setups).join('|') === key)) return toast('มีชุดนี้อยู่แล้ว');
+        const sv = ($('#tradeForm input[name="side"]') || {}).value, side = sv === 'sell' ? 'sell' : sv === 'buy' ? 'buy' : null;
+        const nf = { name: sel.join(' + ').slice(0, 80), setups: sel, side };
+        if (S.settings.setupFavs.some(f => favKey(f) === favKey(nf))) return toast('มีชุดนี้อยู่แล้ว');
         if (S.settings.setupFavs.length >= MAX_FAVS) return toast(`ชุดโปรดครบ ${MAX_FAVS} ชุดแล้ว — ลบได้ในตั้งค่า`);
-        S.settings.setupFavs = [...S.settings.setupFavs, { name: sel.join(' + ').slice(0, 80), setups: sel }];
+        S.settings.setupFavs = [...S.settings.setupFavs, nf];
         saveSettings();
         const bar = $('#setupFavs'); if (bar) bar.outerHTML = favBarHtml();
-        toast('บันทึกชุดโปรดแล้ว ⭐'); break;
+        toast(`บันทึกชุดโปรดแล้ว ⭐ ${side ? `(${side.toUpperCase()})` : ''}`); break;
       }
       case 'fav-rm': {
         const f = S.settings.setupFavs[+t.dataset.i]; if (!f) break;
-        const key = sortSetups(f.setups).join('|');
-        if (!(await confirmBox(`ลบชุดโปรด "${f.name}"?`, 'ลบ'))) break;
-        S.settings.setupFavs = S.settings.setupFavs.filter(x => sortSetups(x.setups).join('|') !== key); saveSettings(); render(); break;
+        const key = favKey(f);
+        if (!(await confirmBox(`ลบชุดโปรด "${SIDE_ICON[f.side] || ''}${f.name}"?`, 'ลบ'))) break;
+        S.settings.setupFavs = S.settings.setupFavs.filter(x => favKey(x) !== key); saveSettings(); render(); break;
       }
       case 'sg-multi': {
         const g = t.dataset.g; if (!SG_KEYS.includes(g) || g === 'other') break;

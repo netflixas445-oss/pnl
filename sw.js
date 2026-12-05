@@ -1,5 +1,5 @@
 // Service worker: เก็บไฟล์หน้าเว็บ + ไลบรารี ไว้ในเครื่อง → เปิดได้เร็วและเปิดได้แม้สัญญาณไม่ดี
-const CACHE = 'ma3-v25';
+const CACHE = 'ma3-v26';
 const FILES = ['./', 'index.html', 'css/style.css', 'js/config.js', 'js/store.js', 'js/app.js',
   'icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'manifest.webmanifest'];
 // ไลบรารีจาก CDN (ระบุเวอร์ชันตายตัว จึงแคชได้เลย)

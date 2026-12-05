@@ -158,7 +158,7 @@
     accounts: [], pnl: [], cash: [], trades: [],
     reports: [], reportsLoaded: false, // รายงาน AI (โหลดเมื่อเปิดดูครั้งแรก)
     settings: {
-      rate: 36, setups: DEFAULT_SETUPS.slice(), setupGroups: {}, sgMulti: {}, sgVer: 2, // setupGroups: { ชื่อ Setup: กลุ่ม } · sgMulti: { กลุ่ม: เลือกได้หลายอัน? }
+      rate: 36, setups: DEFAULT_SETUPS.slice(), setupGroups: {}, sgMulti: {}, sgVer: 2, setupFavs: [], // setupFavs: [{ name, setups[] }] ชุดโปรด (สูงสุด 5) // setupGroups: { ชื่อ Setup: กลุ่ม } · sgMulti: { กลุ่ม: เลือกได้หลายอัน? }
       lossLimit: { value: 0, unit: 'USD' }, target: { value: 0, cur: 'USD' },
       lastBackup: 0, backupSnooze: 0,
       contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
@@ -307,6 +307,15 @@
     }
     return out;
   }
+  const MAX_FAVS = 5;
+  function cleanFavs(a) {
+    return (Array.isArray(a) ? a : []).map(f => {
+      const setups = Array.isArray(f && f.setups) ? [...new Set(f.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 15) : [];
+      return { name: String((f && f.name) || setups.join(' + ')).trim().slice(0, 80), setups };
+    }).filter(f => f.setups.length).slice(0, MAX_FAVS);
+  }
+  const favBarHtml = () => `<div class="chips sg-fav" id="setupFavs">${S.settings.setupFavs.map((f, i) => `<button type="button" class="chip fav" data-act="fav-apply" data-i="${i}" title="${esc(f.name)}">⭐ ${esc(f.name)}</button>`).join('')}
+    ${S.settings.setupFavs.length < MAX_FAVS ? '<button type="button" class="chip fav-add" data-act="fav-save">＋ บันทึกที่เลือกเป็นชุดโปรด</button>' : ''}</div>`;
   const setupGroupOf = name => S.settings.setupGroups[name] || guessSetupGroup(name);
   // กลุ่มนี้เลือกได้อันเดียวหรือไม่ (อื่นๆ เลือกได้หลายอันเสมอ)
   const sgSingle = g => g !== 'other' && !((S.settings.sgMulti || {})[g] ?? SG_MULTI_DEF[g]);
@@ -319,6 +328,7 @@
     if (posNum(m.rate)) s.rate = +m.rate;
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
     if (m.setupGroups && typeof m.setupGroups === 'object' && !Array.isArray(m.setupGroups)) s.setupGroups = cleanSetupGroups(m.setupGroups);
+    if (Array.isArray(m.setupFavs)) s.setupFavs = cleanFavs(m.setupFavs);
     if (m.sgMulti && typeof m.sgMulti === 'object') s.sgMulti = Object.fromEntries(SG_KEYS.filter(g => typeof m.sgMulti[g] === 'boolean').map(g => [g, m.sgMulti[g]]));
     if (Array.isArray(m.setups)) {
       s.sgVer = Math.max(+m.sgVer || 0, 1);
@@ -1039,25 +1049,31 @@
     const m = new Map();
     for (const t of list) {
       for (const k of keyFn(t)) {
-        const g = m.get(k) || { k, n: 0, w: 0, l: 0, pnl: 0, rs: [] };
+        const g = m.get(k) || { k, n: 0, w: 0, l: 0, pnl: 0, gw: 0, gl: 0, rs: [] };
         g.n++;
         const o = tradeOutcome(t);
         if (o === 1) g.w++; else if (o === -1) g.l++;
-        g.pnl += tradeVal(t);
+        const v = tradeVal(t);
+        g.pnl += v; if (v > 0) g.gw += v; else if (v < 0) g.gl -= v;
         const r = tradeR(t); if (r != null) g.rs.push(r);
         m.set(k, g);
       }
     }
     return [...m.values()].sort((a, b) => b.pnl - a.pnl || b.n - a.n);
   }
+  // v2.23: แถวที่มีออเดอร์น้อยกว่า FEW_N แสดงจาง + "ข้อมูลน้อย" · เพิ่ม เฉลี่ย/ออเดอร์ และ Profit Factor
+  const FEW_N = 10;
+  const fmtPF = g => (g.gl > 0 ? (g.gw / g.gl).toFixed(2) : g.gw > 0 ? '∞' : '-');
   function statTable(title, rows) {
     if (!rows.length) return '';
-    return `<table class="tbl"><thead><tr><th>${title}</th><th>ออเดอร์</th><th>Win</th><th>กำไร</th><th>R เฉลี่ย</th></tr></thead><tbody>
+    return `<div class="tbl-scroll"><table class="tbl stat"><thead><tr><th>${title}</th><th>ออเดอร์</th><th>Win</th><th>กำไร</th><th>เฉลี่ย</th><th>PF</th><th>R เฉลี่ย</th></tr></thead><tbody>
       ${rows.map(g => {
-        const avgR = g.rs.length ? sum(g.rs) / g.rs.length : null;
-        return `<tr><td>${esc(g.k)}</td><td>${g.n}</td><td>${g.w + g.l ? fmtPct((g.w / (g.w + g.l)) * 100) : '-'}</td>
-          <td class="${cls(g.pnl)}">${fmtMoney(g.pnl, undefined, true)}</td><td class="${avgR == null ? '' : cls(avgR)}">${fmtR(avgR)}</td></tr>`;
-      }).join('')}</tbody></table>`;
+        const avgR = g.rs.length ? sum(g.rs) / g.rs.length : null, avg = g.pnl / g.n, few = g.n < FEW_N;
+        const pfCls = g.gl > 0 ? (g.gw / g.gl >= 1 ? 'pos' : 'neg') : g.gw > 0 ? 'pos' : '';
+        return `<tr class="${few ? 'few' : ''}"><td>${esc(g.k)}${few ? ' <small class="few-tag">ข้อมูลน้อย</small>' : ''}</td><td>${g.n}</td><td>${g.w + g.l ? fmtPct((g.w / (g.w + g.l)) * 100) : '-'}</td>
+          <td class="${cls(g.pnl)}">${fmtMoney(g.pnl, undefined, true)}</td><td class="${cls(avg)}">${fmtMoney(avg, undefined, true)}</td>
+          <td class="${pfCls}">${fmtPF(g)}</td><td class="${avgR == null ? '' : cls(avgR)}">${fmtR(avgR)}</td></tr>`;
+      }).join('')}</tbody></table></div>`;
   }
 
   // ตารางวิเคราะห์ Setup แยกกลุ่ม + ตาราง "ชุด Setup" (โซน + จังหวะ + ทิศทาง ที่ใช้คู่กัน)
@@ -1104,6 +1120,7 @@
           ${statRow('R เฉลี่ย', rs.length ? `<span class="${cls(sum(rs))}">${fmtR(sum(rs) / rs.length)}</span>` : '-')}
         </div>
         ${list.length ? `<details class="analysis" ${list.length >= 3 && tradeView === 'list' ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
+          <p class="muted small stat-note">เฉลี่ย = กำไรเฉลี่ยต่อออเดอร์ (ตัวบอกว่าทำเงินจริงไหม) · PF = กำไรรวม ÷ ขาดทุนรวม (มากกว่า 1 = ได้กำไร) · แถวจาง = น้อยกว่า ${FEW_N} ออเดอร์ ยังสรุปไม่ได้</p>
           ${setupTables(list)}
           ${ckTables(list)}
           ${timed.length ? `${statTable('Session', groupStats(timed, t => [SESS_LABEL[sessionOf(t.time)]]))}
@@ -1300,6 +1317,8 @@
         <div class="inline sg-add"><input id="newSetup" type="text" maxlength="40" placeholder="เพิ่ม Setup ใหม่">
           <select id="newSetupG" aria-label="กลุ่ม"><option value="">กลุ่ม: อัตโนมัติ</option>${SETUP_GROUPS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
           <button class="btn" data-act="add-setup">เพิ่ม</button></div>
+        <div class="sg-h fav-h">⭐ ชุดโปรด <small class="muted">(สร้างได้ในฟอร์มออเดอร์: เลือก Setup แล้วกด "＋ บันทึกที่เลือกเป็นชุดโปรด" · สูงสุด ${MAX_FAVS} ชุด)</small></div>
+        ${S.settings.setupFavs.length ? `<div class="fav-list">${S.settings.setupFavs.map((f, i) => `<div class="fav-row"><span>⭐ ${esc(f.name)}</span><button class="chip-x" data-act="fav-rm" data-i="${i}" aria-label="ลบชุดโปรด">✕</button></div>`).join('')}</div>` : '<p class="muted small">ยังไม่มี</p>'}
       </section>
 
       ${ckSettingsHtml()}
@@ -1332,7 +1351,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.22</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.23</p>`;
   }
 
   // =====================================================================
@@ -1482,7 +1501,7 @@
         ${ckBoxHtml(e, !!preset.ckOn)}
         ${seg('side', [['buy', '▲ BUY', 'g'], ['sell', '▼ SELL', 'r']], e.side)}
         <div class="lbl">Setup <small class="muted">(แตะซ้ำเพื่อยกเลิก · แก้รายการได้ในตั้งค่า)</small></div>
-        ${setupList.length ? setupHtml : '<p class="muted small">ยังไม่มี Setup — เพิ่มได้ในหน้าตั้งค่า</p>'}
+        ${setupList.length ? favBarHtml() + setupHtml : '<p class="muted small">ยังไม่มี Setup — เพิ่มได้ในหน้าตั้งค่า</p>'}
         <div class="row2">
           <label>จุดเข้า<input type="number" name="entry" inputmode="decimal" step="any" value="${nv(e.entry)}"></label>
           <label>Lot<input type="number" name="lot" inputmode="decimal" step="any" min="0" value="${nv(e.lot)}"></label>
@@ -3399,6 +3418,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         S.settings.setups = [...new Set([...S.settings.setups, ...data.settings.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean)])].slice(0, 50);
         if (data.settings.setupGroups && typeof data.settings.setupGroups === 'object') S.settings.setupGroups = { ...cleanSetupGroups(data.settings.setupGroups), ...S.settings.setupGroups };
         if (data.settings.sgMulti && typeof data.settings.sgMulti === 'object' && !Object.keys(S.settings.sgMulti).length) applyMeta({ sgMulti: data.settings.sgMulti });
+        if (Array.isArray(data.settings.setupFavs) && !S.settings.setupFavs.length) S.settings.setupFavs = cleanFavs(data.settings.setupFavs);
         saveSettings();
       }
       if (store.mode === 'local') await loadLocal();
@@ -3797,6 +3817,29 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         if (!SG_KEYS.includes(g)) break;
         S.settings.setupGroups = { ...S.settings.setupGroups, [v]: g };
         saveSettings(); closeModal(); render(); toast(`ย้าย ${v} → กลุ่ม${SG_PLAIN[g]}`); break;
+      }
+      case 'fav-apply': {
+        const f = S.settings.setupFavs[+t.dataset.i], box = $('#setupChips'); if (!f || !box) break;
+        const chips = $$('.chip', box);
+        chips.forEach(b => b.classList.toggle('on', f.setups.includes(b.dataset.v)));
+        const miss = f.setups.filter(s => !chips.some(b => b.dataset.v === s));
+        toast(miss.length ? `เลือกชุดแล้ว · ไม่พบ: ${miss.join(', ')} (ถูกลบจากรายการ)` : 'เลือกชุดโปรดแล้ว ✓'); break;
+      }
+      case 'fav-save': {
+        const sel = sortSetups($$('#setupChips .chip.on').map(b => b.dataset.v));
+        if (!sel.length) return toast('เลือก Setup ก่อน แล้วค่อยกดบันทึกเป็นชุดโปรด');
+        const key = sel.join('|');
+        if (S.settings.setupFavs.some(f => sortSetups(f.setups).join('|') === key)) return toast('มีชุดนี้อยู่แล้ว');
+        if (S.settings.setupFavs.length >= MAX_FAVS) return toast(`ชุดโปรดครบ ${MAX_FAVS} ชุดแล้ว — ลบได้ในตั้งค่า`);
+        S.settings.setupFavs = [...S.settings.setupFavs, { name: sel.join(' + ').slice(0, 80), setups: sel }];
+        saveSettings();
+        const bar = $('#setupFavs'); if (bar) bar.outerHTML = favBarHtml();
+        toast('บันทึกชุดโปรดแล้ว ⭐'); break;
+      }
+      case 'fav-rm': {
+        const i = +t.dataset.i, f = S.settings.setupFavs[i]; if (!f) break;
+        if (!(await confirmBox(`ลบชุดโปรด "${f.name}"?`, 'ลบ'))) break;
+        S.settings.setupFavs = S.settings.setupFavs.filter((_, j) => j !== i); saveSettings(); render(); break;
       }
       case 'sg-multi': {
         const g = t.dataset.g; if (!SG_KEYS.includes(g) || g === 'other') break;

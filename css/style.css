@@ -279,6 +279,20 @@ input[type=date], input[type=time] { color-scheme: dark; }
 .sg .chips { margin-bottom: 10px; }
 .sg-mode { border: 1px solid var(--line); background: var(--card2); color: var(--accent); border-radius: 99px; padding: 1px 8px; font-size: 11px; margin-left: 6px; cursor: pointer; }
 .menu-btn:disabled { opacity: .45; cursor: default; }
+/* v2.23 stat tables + favourite sets */
+.tbl-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.tbl.stat { font-size: 12px; }
+.tbl.stat th, .tbl.stat td { padding-left: 3px; padding-right: 3px; }
+.tbl.stat td:first-child { min-width: 84px; }
+.tbl tr.few td { opacity: .5; }
+.few-tag { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; white-space: nowrap; }
+.stat-note { margin: 0 0 6px; }
+.sg-fav { margin-bottom: 8px; }
+.sg-fav .chip.fav { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; color: #fde68a; border-color: rgba(250, 204, 21, .4); }
+.sg-fav .chip.fav-add { border-style: dashed; }
+.fav-h { margin-top: 14px; }
+.fav-list { display: flex; flex-direction: column; gap: 6px; }
+.fav-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13px; }
 .setup-groups { margin-bottom: 4px; }
 .sg-add select { flex: 0 1 auto; max-width: 42%; background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 6px; font-size: 16px; color: inherit; }
 

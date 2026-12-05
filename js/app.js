@@ -54,7 +54,21 @@
   const MOOD_LABEL = Object.fromEntries(MOODS);
   const RESULTS = [['tp', 'ชน TP'], ['sl', 'ชน SL'], ['be', 'เสมอทุน'], ['manual', 'ปิดเอง']];
   const RESULT_LABEL = Object.fromEntries(RESULTS);
-  const DEFAULT_SETUPS = ['OB', 'FVG', 'BOS/CHoCH', 'Liquidity Sweep', 'Breakout', 'Trend'];
+  const DEFAULT_SETUPS = ['OB', 'FVG', 'Liquidity Sweep', 'Breakout', 'Fibo', 'เข้าก่อน CHoCH', 'เข้าหลัง CHoCH', 'ตาม Trend', 'สวน Trend'];
+  // v2.21: กลุ่มของ Setup — โซน / จังหวะเข้า / ทิศทาง เลือกได้กลุ่มละ 1 · อื่นๆ เลือกได้หลายอัน
+  const SETUP_GROUPS = [['zone', '📍 โซน', 'โซน'], ['timing', '⏱️ จังหวะเข้า', 'จังหวะเข้า'], ['dir', '🧭 ทิศทาง', 'ทิศทาง'], ['other', '🏷️ อื่นๆ', 'อื่นๆ']];
+  const SG_KEYS = SETUP_GROUPS.map(g => g[0]);
+  const SG_SINGLE = { zone: 1, timing: 1, dir: 1 };
+  const SG_LABEL = Object.fromEntries(SETUP_GROUPS.map(g => [g[0], g[1]]));
+  const SG_PLAIN = Object.fromEntries(SETUP_GROUPS.map(g => [g[0], g[2]]));
+  // เดากลุ่มจากชื่อ (ใช้เมื่อผู้ใช้ยังไม่ได้กำหนดเอง)
+  function guessSetupGroup(name) {
+    const n = String(name).toLowerCase();
+    if (/choch|เข้าก่อน|เข้าหลัง|confirm|retest|รีเทส|จังหวะ/.test(n)) return 'timing';
+    if (/trend|เทรน|สวน|ตามน้ำ|ทวน/.test(n)) return 'dir';
+    if (/(^|[^a-z])ob([^a-z]|$)|order ?block|fvg|imbalance|liquid|sweep|breakout|break out|fibo|supply|demand|zone|โซน|แนวรับ|แนวต้าน|bos/.test(n)) return 'zone';
+    return 'other';
+  }
   const DEFAULT_SYMBOLS = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSD'];
 
   // =====================================================================
@@ -139,7 +153,7 @@
     accounts: [], pnl: [], cash: [], trades: [],
     reports: [], reportsLoaded: false, // รายงาน AI (โหลดเมื่อเปิดดูครั้งแรก)
     settings: {
-      rate: 36, setups: DEFAULT_SETUPS.slice(),
+      rate: 36, setups: DEFAULT_SETUPS.slice(), setupGroups: {}, // setupGroups: { ชื่อ Setup: 'zone'|'timing'|'dir'|'other' }
       lossLimit: { value: 0, unit: 'USD' }, target: { value: 0, cur: 'USD' },
       lastBackup: 0, backupSnooze: 0,
       contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
@@ -280,11 +294,24 @@
       if (P.account !== 'all' && !S.accounts.some(a => a.id === P.account)) { P.account = 'all'; savePrefs(); }
     }
   }
+  function cleanSetupGroups(o) {
+    const out = {};
+    for (const [k, v] of Object.entries(o || {}).slice(0, 200)) {
+      const name = String(k).trim().slice(0, 40);
+      if (name && SG_KEYS.includes(v)) out[name] = v;
+    }
+    return out;
+  }
+  const setupGroupOf = name => S.settings.setupGroups[name] || guessSetupGroup(name);
+  // จัด Setup เป็นกลุ่มตามลำดับ SETUP_GROUPS: [[key, [names]]] (ข้ามกลุ่มว่าง)
+  const groupSetups = names => SG_KEYS.map(g => [g, names.filter(s => setupGroupOf(s) === g)]).filter(([, a]) => a.length);
+  const sortSetups = names => groupSetups(names).flatMap(([, a]) => a);
   function applyMeta(m) {
     if (!m) return;
     const s = S.settings;
     if (posNum(m.rate)) s.rate = +m.rate;
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
+    if (m.setupGroups && typeof m.setupGroups === 'object' && !Array.isArray(m.setupGroups)) s.setupGroups = cleanSetupGroups(m.setupGroups);
     // หมายเหตุ: ห้ามใช้ optNum(x) >= 0 ตรงๆ เพราะ null >= 0 เป็น true ใน JS
     const nonNeg = v => { const n = optNum(v); return n !== null && n >= 0 ? n : null; };
     // v2.4: ลิมิต/เป้าหมายเป็น USD เท่านั้น — ค่าเดิมที่ตั้งเป็นบาทแปลงเป็น USD ครั้งเดียวด้วยเรทที่บันทึกไว้
@@ -948,7 +975,7 @@
         </div>
       </div>
       <div class="filters">
-        <select id="tfSetup"><option value="">ทุก Setup</option>${setups.map(s => `<option value="${esc(s)}" ${s === tradeSetup ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+        <select id="tfSetup"><option value="">ทุก Setup</option>${groupSetups(setups).map(([g, a]) => `<optgroup label="${esc(SG_PLAIN[g])}">${a.map(s => `<option value="${esc(s)}" ${s === tradeSetup ? 'selected' : ''}>${esc(s)}</option>`).join('')}</optgroup>`).join('')}</select>
         <select id="tfSym"><option value="">ทุกคู่</option>${syms.map(s => `<option value="${esc(s)}" ${s === tradeSym ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
         <select id="tfSess"><option value="">ทุก Session</option>${SESSIONS.map(([k, l]) => `<option value="${k}" ${k === tradeSess ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <select id="tfKind">${[['all', 'ทุกประเภท'], ['real', '✅ จริง'], ['test', '🧪 ทดสอบ']].map(([k, l]) => `<option value="${k}" ${k === P.tradeKind ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -1017,6 +1044,21 @@
       }).join('')}</tbody></table>`;
   }
 
+  // ตารางวิเคราะห์ Setup แยกกลุ่ม + ตาราง "ชุด Setup" (โซน + จังหวะ + ทิศทาง ที่ใช้คู่กัน)
+  function setupTables(list) {
+    if (!list.some(t => t.setups.length)) return statTable('Setup', groupStats(list, () => ['(ไม่ระบุ)']));
+    const parts = SG_KEYS.filter(g => list.some(t => t.setups.some(s => setupGroupOf(s) === g))).map(g =>
+      statTable(SG_LABEL[g], groupStats(list, t => {
+        const a = t.setups.filter(s => setupGroupOf(s) === g);
+        return a.length ? a : ['(ไม่ระบุ)'];
+      })));
+    if (list.some(t => t.setups.length > 1)) {
+      const rows = groupStats(list, t => [t.setups.length ? sortSetups(t.setups).join(' + ') : '(ไม่ระบุ)']);
+      parts.push(statTable('🧩 ชุด Setup', rows.slice(0, 15)) + (rows.length > 15 ? `<p class="muted small">แสดง 15 ชุดแรกจาก ${rows.length} ชุด (เรียงตามกำไร)</p>` : ''));
+    }
+    return parts.join('');
+  }
+
   function renderTradesBody() {
     const el = $('#tlist'); if (!el) return;
     tradeCharts.forEach(c => c.destroy()); tradeCharts = [];
@@ -1046,7 +1088,7 @@
           ${statRow('R เฉลี่ย', rs.length ? `<span class="${cls(sum(rs))}">${fmtR(sum(rs) / rs.length)}</span>` : '-')}
         </div>
         ${list.length ? `<details class="analysis" ${list.length >= 3 && tradeView === 'list' ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
-          ${statTable('Setup', groupStats(list, t => (t.setups.length ? t.setups : ['(ไม่ระบุ)'])))}
+          ${setupTables(list)}
           ${ckTables(list)}
           ${timed.length ? `${statTable('Session', groupStats(timed, t => [SESS_LABEL[sessionOf(t.time)]]))}
             <div class="lbl">กำไรตามชั่วโมง (เวลาไทย)</div>
@@ -1235,9 +1277,12 @@
 
       <section class="card">
         <h3>🎯 รายการ Setup</h3>
-        <p class="muted small">ใช้เลือกตอนบันทึกออเดอร์ (ลบออกจากรายการได้ ออเดอร์เดิมไม่หาย)</p>
-        <div class="chips">${S.settings.setups.map(s => `<span class="chip on">${esc(s)}<button class="chip-x" data-act="rm-setup" data-v="${esc(s)}" aria-label="ลบ">✕</button></span>`).join('') || '<span class="muted small">ยังไม่มี</span>'}</div>
-        <div class="inline"><input id="newSetup" type="text" maxlength="40" placeholder="เพิ่ม Setup ใหม่"><button class="btn" data-act="add-setup">เพิ่ม</button></div>
+        <p class="muted small">ใช้เลือกตอนบันทึกออเดอร์ · โซน / จังหวะเข้า / ทิศทาง เลือกได้กลุ่มละ 1 · อื่นๆ เลือกได้หลายอัน<br>แตะชื่อ Setup เพื่อย้ายกลุ่ม · ✕ ลบออกจากรายการ (ออเดอร์เดิมไม่หาย)</p>
+        ${S.settings.setups.length ? groupSetups(S.settings.setups).map(([g, a]) => `<div class="sg"><div class="sg-h">${SG_LABEL[g]}</div>
+          <div class="chips">${a.map(s => `<span class="chip on"><button type="button" class="chip-mv" data-act="mv-setup" data-v="${esc(s)}" title="แตะเพื่อย้ายกลุ่ม">${esc(s)}</button><button class="chip-x" data-act="rm-setup" data-v="${esc(s)}" aria-label="ลบ">✕</button></span>`).join('')}</div></div>`).join('') : '<p class="muted small">ยังไม่มี</p>'}
+        <div class="inline sg-add"><input id="newSetup" type="text" maxlength="40" placeholder="เพิ่ม Setup ใหม่">
+          <select id="newSetupG" aria-label="กลุ่ม"><option value="">กลุ่ม: อัตโนมัติ</option>${SETUP_GROUPS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+          <button class="btn" data-act="add-setup">เพิ่ม</button></div>
       </section>
 
       ${ckSettingsHtml()}
@@ -1270,7 +1315,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.20</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.21</p>`;
   }
 
   // =====================================================================
@@ -1401,6 +1446,9 @@
     };
     const syms = symbolsByUse();
     const setupList = [...new Set([...S.settings.setups, ...e.setups])];
+    const setupHtml = `<div id="setupChips" class="setup-groups">${groupSetups(setupList).map(([g, a]) => `<div class="sg">
+      <div class="sg-h">${SG_LABEL[g]} <small class="muted">${SG_SINGLE[g] ? '(เลือก 1)' : '(เลือกได้หลายอัน)'}</small></div>
+      <div class="chips select">${a.map(s => `<button type="button" class="chip ${e.setups.includes(s) ? 'on' : ''}" data-act="tog-chip" data-g="${g}" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>`).join('')}</div>`;
     const nv = v => (v == null ? '' : v);
     openModal(`
       <h2>${entry ? 'แก้ไข' : 'บันทึก'}ออเดอร์</h2>
@@ -1416,8 +1464,8 @@
         ${seg('kind', [['real', '✅ เทรดจริง'], ['test', '🧪 ทดสอบ (ไม่ได้เทรดจริง)']], e.kind || 'test')}
         ${ckBoxHtml(e, !!preset.ckOn)}
         ${seg('side', [['buy', '▲ BUY', 'g'], ['sell', '▼ SELL', 'r']], e.side)}
-        <div class="lbl">Setup <small class="muted">(เลือกได้หลายอัน · แก้รายการได้ในตั้งค่า)</small></div>
-        ${setupList.length ? chipSelect('setupChips', setupList.map(s => [s, s]), e.setups) : '<p class="muted small">ยังไม่มี Setup — เพิ่มได้ในหน้าตั้งค่า</p>'}
+        <div class="lbl">Setup <small class="muted">(แตะซ้ำเพื่อยกเลิก · แก้รายการได้ในตั้งค่า)</small></div>
+        ${setupList.length ? setupHtml : '<p class="muted small">ยังไม่มี Setup — เพิ่มได้ในหน้าตั้งค่า</p>'}
         <div class="row2">
           <label>จุดเข้า<input type="number" name="entry" inputmode="decimal" step="any" value="${nv(e.entry)}"></label>
           <label>Lot<input type="number" name="lot" inputmode="decimal" step="any" min="0" value="${nv(e.lot)}"></label>
@@ -1786,7 +1834,7 @@
     const imgs = formImgs.slice(), removed = removedImgs.slice();
     const rec = cleanTrade({
       id: id || uid(), ...c, symbol, side: fd.get('side'), ...nums, checks,
-      setups: $$('#setupChips .chip.on', form).map(b => b.dataset.v),
+      setups: sortSetups($$('#setupChips .chip.on', form).map(b => b.dataset.v)),
       result: fd.get('result') || null, pnl, kind,
       closeDate: old ? old.closeDate : undefined, closeTime: old ? old.closeTime : undefined, // วันที่ปิดจาก MT5 ต้องไม่หายเมื่อแก้ไข
       note: String(fd.get('note') || '').trim(), link, imageIds: imgs.map(i => i.id),
@@ -2247,7 +2295,7 @@
     return [t.date, t.time || '--:--', t.symbol, t.side.toUpperCase(), `lot=${n2(t.lot)}`, `entry=${t.entry ?? '-'}`, `sl=${t.sl ?? '-'}`,
       `tp=${t.tp ?? '-'}`, `exit=${t.exit ?? '-'}`, `ผล=${t.result ? RESULT_LABEL[t.result] : '-'}`, `net=${net == null ? '-' : net}`,
       `R=${r == null ? '-' : r.toFixed(2)}`, `session=${SESS_LABEL[sessionOf(t.time)] || '-'}`,
-      t.setups.length ? `setup=${t.setups.join('/')}` : '',
+      t.setups.length ? `setup=${sortSetups(t.setups).map(s => `${SG_PLAIN[setupGroupOf(s)]}:${s}`).join(' / ')}` : '',
       t.checks.length ? `checklist=${t.checks.filter(c => c.ok).length}/${t.checks.length}${t.checks.some(c => !c.ok) ? ` ข้าม:[${t.checks.filter(c => !c.ok).map(c => c.t).join('; ')}]` : ''}` : '',
       t.note ? `note="${t.note.replace(/\s+/g, ' ').slice(0, 160)}"` : ''].filter(Boolean).join(' | ');
   }
@@ -2271,7 +2319,13 @@
       hours.length ? `ตามชั่วโมง:\n${hours.map(g => `  - ${g.k}: ${g.n} ออเดอร์, win ${g.w + g.l ? Math.round((g.w / (g.w + g.l)) * 100) : 0}%, net ${round2(g.pnl)}`).join('\n')}` : '',
       `ตามวัน:\n${grp('', t => [WD_NAME[dow(t.date)]])}`,
       `ตามฝั่ง:\n${grp('', t => [t.side.toUpperCase()])}`,
-      `ตาม Setup:\n${grp('', t => (t.setups.length ? t.setups : ['ไม่ระบุ']))}`,
+      ...SG_KEYS.filter(g => list.some(t => t.setups.some(s => setupGroupOf(s) === g))).map(g =>
+        `ตาม Setup กลุ่ม${SG_PLAIN[g]}:\n${grp('', t => { const a = t.setups.filter(s => setupGroupOf(s) === g); return a.length ? a : ['ไม่ระบุ']; })}`),
+      list.some(t => t.setups.length > 1) ? `ตามชุด Setup ที่ใช้คู่กัน (5 ชุดที่กำไรมากสุด/น้อยสุด):\n${(() => {
+        const rows = groupStats(list, t => [t.setups.length ? sortSetups(t.setups).join(' + ') : 'ไม่ระบุ']);
+        const pick = rows.length > 10 ? [...rows.slice(0, 5), ...rows.slice(-5)] : rows;
+        return pick.map(g => `  - ${g.k}: ${g.n} ออเดอร์, win ${g.w + g.l ? Math.round((g.w / (g.w + g.l)) * 100) : 0}%, net ${round2(g.pnl)}`).join('\n');
+      })()}` : '',
     ].filter(Boolean).join('\n');
   }
   function riskText() {
@@ -3325,7 +3379,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         applyMeta({ checklist: data.settings.checklist }); saveSettings();
       }
       if (data.settings && Array.isArray(data.settings.setups)) {
-        S.settings.setups = [...new Set([...S.settings.setups, ...data.settings.setups.map(s => String(s).trim()).filter(Boolean)])].slice(0, 50);
+        S.settings.setups = [...new Set([...S.settings.setups, ...data.settings.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean)])].slice(0, 50);
+        if (data.settings.setupGroups && typeof data.settings.setupGroups === 'object') S.settings.setupGroups = { ...cleanSetupGroups(data.settings.setupGroups), ...S.settings.setupGroups };
         saveSettings();
       }
       if (store.mode === 'local') await loadLocal();
@@ -3536,7 +3591,10 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         updateRR();
         break;
       }
-      case 'tog-chip': t.classList.toggle('on'); break;
+      case 'tog-chip':
+        // กลุ่ม โซน/จังหวะเข้า/ทิศทาง เลือกได้ 1 — แตะอันใหม่ = สลับ, แตะอันเดิม = ยกเลิก
+        if (SG_SINGLE[t.dataset.g] && !t.classList.contains('on')) $$('.chip.on', t.parentElement).forEach(b => b.classList.remove('on'));
+        t.classList.toggle('on'); break;
       case 'star': {
         const box = t.closest('.stars'), inp = $('input', box), v = +t.dataset.v;
         const nv = +inp.value === v ? 0 : v;
@@ -3703,9 +3761,17 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         const inp = $('#newSetup'), v = inp.value.trim().slice(0, 40);
         if (!v) return toast('พิมพ์ชื่อ Setup ก่อน');
         if (S.settings.setups.some(s => s.toLowerCase() === v.toLowerCase())) return toast('มี Setup นี้แล้ว');
-        S.settings.setups.push(v); saveSettings(); render(); toast('เพิ่มแล้ว ✓'); break;
+        const g = $('#newSetupG') ? $('#newSetupG').value : '';
+        S.settings.setups.push(v);
+        S.settings.setupGroups = { ...S.settings.setupGroups, [v]: SG_KEYS.includes(g) ? g : guessSetupGroup(v) };
+        saveSettings(); render(); toast(`เพิ่มแล้ว ✓ · กลุ่ม${SG_PLAIN[setupGroupOf(v)]}`); break;
       }
       case 'rm-setup': S.settings.setups = S.settings.setups.filter(s => s !== t.dataset.v); saveSettings(); render(); break;
+      case 'mv-setup': {
+        const v = t.dataset.v, cur = setupGroupOf(v), next = SG_KEYS[(SG_KEYS.indexOf(cur) + 1) % SG_KEYS.length];
+        S.settings.setupGroups = { ...S.settings.setupGroups, [v]: next };
+        saveSettings(); render(); toast(`ย้าย ${v} → กลุ่ม${SG_PLAIN[next]}`); break;
+      }
       case 'export': doExport(t); break;
       case 'export-now': doExport(t, true); break;
       case 'snooze-backup': S.settings.backupSnooze = Date.now() + 7 * DAY_MS; saveSettings(); render(); break;

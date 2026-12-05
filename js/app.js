@@ -54,19 +54,24 @@
   const MOOD_LABEL = Object.fromEntries(MOODS);
   const RESULTS = [['tp', 'ชน TP'], ['sl', 'ชน SL'], ['be', 'เสมอทุน'], ['manual', 'ปิดเอง']];
   const RESULT_LABEL = Object.fromEntries(RESULTS);
-  const DEFAULT_SETUPS = ['OB', 'FVG', 'Liquidity Sweep', 'Breakout', 'Fibo', 'เข้าก่อน CHoCH', 'เข้าหลัง CHoCH', 'ตาม Trend', 'สวน Trend'];
-  // v2.21: กลุ่มของ Setup — โซน / จังหวะเข้า / ทิศทาง เลือกได้กลุ่มละ 1 · อื่นๆ เลือกได้หลายอัน
-  const SETUP_GROUPS = [['zone', '📍 โซน', 'โซน'], ['timing', '⏱️ จังหวะเข้า', 'จังหวะเข้า'], ['dir', '🧭 ทิศทาง', 'ทิศทาง'], ['other', '🏷️ อื่นๆ', 'อื่นๆ']];
+  // v2.22: Setup ใหม่ของกลุ่ม ตำแหน่งราคา / TF ของโซน (เพิ่มให้ผู้ใช้เดิมครั้งเดียวผ่าน sgVer)
+  const SETUPS_V2 = ['Discount', 'Premium', 'OTE 0.618-0.786', 'H4', 'H1', 'M15'];
+  const DEFAULT_SETUPS = ['OB', 'FVG', 'Liquidity Sweep', 'Breakout', 'Fibo', ...SETUPS_V2, 'เข้าก่อน CHoCH', 'เข้าหลัง CHoCH', 'ตาม Trend', 'สวน Trend'];
+  // v2.21: กลุ่มของ Setup · v2.22: + ตำแหน่งราคา, TF ของโซน และตั้งได้ว่าแต่ละกลุ่มเลือกได้ 1 หรือหลายอัน
+  const SETUP_GROUPS = [['zone', '📍 โซน', 'โซน'], ['pos', '📐 ตำแหน่งราคา', 'ตำแหน่งราคา'], ['tf', '🕐 TF ของโซน', 'TF ของโซน'],
+    ['timing', '⏱️ จังหวะเข้า', 'จังหวะเข้า'], ['dir', '🧭 ทิศทาง', 'ทิศทาง'], ['other', '🏷️ อื่นๆ', 'อื่นๆ']];
   const SG_KEYS = SETUP_GROUPS.map(g => g[0]);
-  const SG_SINGLE = { zone: 1, timing: 1, dir: 1 };
+  const SG_MULTI_DEF = { zone: true, pos: true, tf: true, timing: false, dir: false, other: true };
   const SG_LABEL = Object.fromEntries(SETUP_GROUPS.map(g => [g[0], g[1]]));
   const SG_PLAIN = Object.fromEntries(SETUP_GROUPS.map(g => [g[0], g[2]]));
   // เดากลุ่มจากชื่อ (ใช้เมื่อผู้ใช้ยังไม่ได้กำหนดเอง)
   function guessSetupGroup(name) {
     const n = String(name).toLowerCase();
+    if (/^\s*(m|h|d|w|mn)\d{1,3}\s*$|^tf\b|timeframe|ไทม์เฟรม/.test(n)) return 'tf';
+    if (/fibo|discount|premium|\bote\b|equilibrium|ดิสเคาท์|พรีเมียม/.test(n)) return 'pos';
     if (/choch|เข้าก่อน|เข้าหลัง|confirm|retest|รีเทส|จังหวะ/.test(n)) return 'timing';
     if (/trend|เทรน|สวน|ตามน้ำ|ทวน/.test(n)) return 'dir';
-    if (/(^|[^a-z])ob([^a-z]|$)|order ?block|fvg|imbalance|liquid|sweep|breakout|break out|fibo|supply|demand|zone|โซน|แนวรับ|แนวต้าน|bos/.test(n)) return 'zone';
+    if (/(^|[^a-z])ob([^a-z]|$)|order ?block|fvg|imbalance|liquid|sweep|breakout|break out|supply|demand|zone|โซน|แนวรับ|แนวต้าน|bos/.test(n)) return 'zone';
     return 'other';
   }
   const DEFAULT_SYMBOLS = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSD'];
@@ -153,7 +158,7 @@
     accounts: [], pnl: [], cash: [], trades: [],
     reports: [], reportsLoaded: false, // รายงาน AI (โหลดเมื่อเปิดดูครั้งแรก)
     settings: {
-      rate: 36, setups: DEFAULT_SETUPS.slice(), setupGroups: {}, // setupGroups: { ชื่อ Setup: 'zone'|'timing'|'dir'|'other' }
+      rate: 36, setups: DEFAULT_SETUPS.slice(), setupGroups: {}, sgMulti: {}, sgVer: 2, // setupGroups: { ชื่อ Setup: กลุ่ม } · sgMulti: { กลุ่ม: เลือกได้หลายอัน? }
       lossLimit: { value: 0, unit: 'USD' }, target: { value: 0, cur: 'USD' },
       lastBackup: 0, backupSnooze: 0,
       contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
@@ -303,6 +308,8 @@
     return out;
   }
   const setupGroupOf = name => S.settings.setupGroups[name] || guessSetupGroup(name);
+  // กลุ่มนี้เลือกได้อันเดียวหรือไม่ (อื่นๆ เลือกได้หลายอันเสมอ)
+  const sgSingle = g => g !== 'other' && !((S.settings.sgMulti || {})[g] ?? SG_MULTI_DEF[g]);
   // จัด Setup เป็นกลุ่มตามลำดับ SETUP_GROUPS: [[key, [names]]] (ข้ามกลุ่มว่าง)
   const groupSetups = names => SG_KEYS.map(g => [g, names.filter(s => setupGroupOf(s) === g)]).filter(([, a]) => a.length);
   const sortSetups = names => groupSetups(names).flatMap(([, a]) => a);
@@ -312,6 +319,15 @@
     if (posNum(m.rate)) s.rate = +m.rate;
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
     if (m.setupGroups && typeof m.setupGroups === 'object' && !Array.isArray(m.setupGroups)) s.setupGroups = cleanSetupGroups(m.setupGroups);
+    if (m.sgMulti && typeof m.sgMulti === 'object') s.sgMulti = Object.fromEntries(SG_KEYS.filter(g => typeof m.sgMulti[g] === 'boolean').map(g => [g, m.sgMulti[g]]));
+    if (Array.isArray(m.setups)) {
+      s.sgVer = Math.max(+m.sgVer || 0, 1);
+      if (s.sgVer < 2) { // อัปเกรดครั้งเดียว: เพิ่ม Setup กลุ่มใหม่ + ย้าย Fibo ไปกลุ่มตำแหน่งราคา
+        s.setups = [...new Set([...s.setups, ...SETUPS_V2])].slice(0, 50);
+        if (s.setupGroups.Fibo === 'zone') { const { Fibo, ...rest } = s.setupGroups; s.setupGroups = rest; }
+        s.sgVer = 2; setTimeout(saveSettings, 0);
+      }
+    }
     // หมายเหตุ: ห้ามใช้ optNum(x) >= 0 ตรงๆ เพราะ null >= 0 เป็น true ใน JS
     const nonNeg = v => { const n = optNum(v); return n !== null && n >= 0 ? n : null; };
     // v2.4: ลิมิต/เป้าหมายเป็น USD เท่านั้น — ค่าเดิมที่ตั้งเป็นบาทแปลงเป็น USD ครั้งเดียวด้วยเรทที่บันทึกไว้
@@ -1277,8 +1293,9 @@
 
       <section class="card">
         <h3>🎯 รายการ Setup</h3>
-        <p class="muted small">ใช้เลือกตอนบันทึกออเดอร์ · โซน / จังหวะเข้า / ทิศทาง เลือกได้กลุ่มละ 1 · อื่นๆ เลือกได้หลายอัน<br>แตะชื่อ Setup เพื่อย้ายกลุ่ม · ✕ ลบออกจากรายการ (ออเดอร์เดิมไม่หาย)</p>
-        ${S.settings.setups.length ? groupSetups(S.settings.setups).map(([g, a]) => `<div class="sg"><div class="sg-h">${SG_LABEL[g]}</div>
+        <p class="muted small">ใช้เลือกตอนบันทึกออเดอร์ · ปุ่มข้างชื่อกลุ่ม = สลับ เลือก 1 / หลายอัน<br>แตะชื่อ Setup เพื่อย้ายกลุ่ม · ✕ ลบออกจากรายการ (ออเดอร์เดิมไม่หาย)</p>
+        ${S.settings.setups.length ? groupSetups(S.settings.setups).map(([g, a]) => `<div class="sg"><div class="sg-h">${SG_LABEL[g]}
+          ${g === 'other' ? '<small class="muted">(เลือกได้หลายอัน)</small>' : `<button type="button" class="sg-mode" data-act="sg-multi" data-g="${g}">${sgSingle(g) ? 'เลือก 1' : 'เลือกได้หลายอัน'} ⇄</button>`}</div>
           <div class="chips">${a.map(s => `<span class="chip on"><button type="button" class="chip-mv" data-act="mv-setup" data-v="${esc(s)}" title="แตะเพื่อย้ายกลุ่ม">${esc(s)}</button><button class="chip-x" data-act="rm-setup" data-v="${esc(s)}" aria-label="ลบ">✕</button></span>`).join('')}</div></div>`).join('') : '<p class="muted small">ยังไม่มี</p>'}
         <div class="inline sg-add"><input id="newSetup" type="text" maxlength="40" placeholder="เพิ่ม Setup ใหม่">
           <select id="newSetupG" aria-label="กลุ่ม"><option value="">กลุ่ม: อัตโนมัติ</option>${SETUP_GROUPS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
@@ -1315,7 +1332,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.21</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.22</p>`;
   }
 
   // =====================================================================
@@ -1447,7 +1464,7 @@
     const syms = symbolsByUse();
     const setupList = [...new Set([...S.settings.setups, ...e.setups])];
     const setupHtml = `<div id="setupChips" class="setup-groups">${groupSetups(setupList).map(([g, a]) => `<div class="sg">
-      <div class="sg-h">${SG_LABEL[g]} <small class="muted">${SG_SINGLE[g] ? '(เลือก 1)' : '(เลือกได้หลายอัน)'}</small></div>
+      <div class="sg-h">${SG_LABEL[g]} <small class="muted">${sgSingle(g) ? '(เลือก 1)' : '(เลือกได้หลายอัน)'}</small></div>
       <div class="chips select">${a.map(s => `<button type="button" class="chip ${e.setups.includes(s) ? 'on' : ''}" data-act="tog-chip" data-g="${g}" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>`).join('')}</div>`;
     const nv = v => (v == null ? '' : v);
     openModal(`
@@ -3381,6 +3398,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       if (data.settings && Array.isArray(data.settings.setups)) {
         S.settings.setups = [...new Set([...S.settings.setups, ...data.settings.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean)])].slice(0, 50);
         if (data.settings.setupGroups && typeof data.settings.setupGroups === 'object') S.settings.setupGroups = { ...cleanSetupGroups(data.settings.setupGroups), ...S.settings.setupGroups };
+        if (data.settings.sgMulti && typeof data.settings.sgMulti === 'object' && !Object.keys(S.settings.sgMulti).length) applyMeta({ sgMulti: data.settings.sgMulti });
         saveSettings();
       }
       if (store.mode === 'local') await loadLocal();
@@ -3593,7 +3611,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       }
       case 'tog-chip':
         // กลุ่ม โซน/จังหวะเข้า/ทิศทาง เลือกได้ 1 — แตะอันใหม่ = สลับ, แตะอันเดิม = ยกเลิก
-        if (SG_SINGLE[t.dataset.g] && !t.classList.contains('on')) $$('.chip.on', t.parentElement).forEach(b => b.classList.remove('on'));
+        if (t.dataset.g && sgSingle(t.dataset.g) && !t.classList.contains('on')) $$('.chip.on', t.parentElement).forEach(b => b.classList.remove('on'));
         t.classList.toggle('on'); break;
       case 'star': {
         const box = t.closest('.stars'), inp = $('input', box), v = +t.dataset.v;
@@ -3768,9 +3786,22 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       }
       case 'rm-setup': S.settings.setups = S.settings.setups.filter(s => s !== t.dataset.v); saveSettings(); render(); break;
       case 'mv-setup': {
-        const v = t.dataset.v, cur = setupGroupOf(v), next = SG_KEYS[(SG_KEYS.indexOf(cur) + 1) % SG_KEYS.length];
-        S.settings.setupGroups = { ...S.settings.setupGroups, [v]: next };
-        saveSettings(); render(); toast(`ย้าย ${v} → กลุ่ม${SG_PLAIN[next]}`); break;
+        const v = t.dataset.v, cur = setupGroupOf(v);
+        openModal(`<h2>ย้าย "${esc(v)}" ไปกลุ่ม</h2>
+          <div class="menu-list">${SETUP_GROUPS.map(([k, l]) => `<button class="menu-btn" data-act="mv-setup-to" data-v="${esc(v)}" data-g="${k}" ${k === cur ? 'disabled' : ''}><div><b>${l}</b>${k === cur ? '<small>อยู่กลุ่มนี้แล้ว</small>' : ''}</div></button>`).join('')}</div>
+          <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ยกเลิก</button></div>`);
+        break;
+      }
+      case 'mv-setup-to': {
+        const v = t.dataset.v, g = t.dataset.g;
+        if (!SG_KEYS.includes(g)) break;
+        S.settings.setupGroups = { ...S.settings.setupGroups, [v]: g };
+        saveSettings(); closeModal(); render(); toast(`ย้าย ${v} → กลุ่ม${SG_PLAIN[g]}`); break;
+      }
+      case 'sg-multi': {
+        const g = t.dataset.g; if (!SG_KEYS.includes(g) || g === 'other') break;
+        S.settings.sgMulti = { ...S.settings.sgMulti, [g]: sgSingle(g) };
+        saveSettings(); render(); toast(`กลุ่ม${SG_PLAIN[g]}: ${sgSingle(g) ? 'เลือกได้ 1 อัน' : 'เลือกได้หลายอัน'}`); break;
       }
       case 'export': doExport(t); break;
       case 'export-now': doExport(t, true); break;

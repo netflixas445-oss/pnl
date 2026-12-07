@@ -219,7 +219,19 @@
   const accName = id => (S.accounts.find(a => a.id === id) || {}).name || '-';
   const defaultAcc = () => (P.account !== 'all' && S.accounts.some(a => a.id === P.account) ? P.account : S.accounts[0].id);
   const upsert = (arr, rec) => { const i = arr.findIndex(x => x.id === rec.id); i >= 0 ? (arr[i] = rec) : arr.push(rec); };
-  const saveSettings = () => store.put('meta', { id: 'settings', ...S.settings }).catch(e => console.warn('save settings', e));
+  // v2.27: บันทึกเฉพาะค่าที่เปลี่ยนจริง เทียบกับค่าล่าสุดที่โหลดมา (metaBase)
+  // เดิมเขียนทับทั้งเอกสาร → เครื่องที่เปิดด้วยแคชเก่าเคยเขียนค่าเก่าทับค่าใหม่บนเซิร์ฟเวอร์
+  let metaBase = null;
+  const snapSettings = () => JSON.parse(JSON.stringify(S.settings));
+  const saveSettings = () => {
+    const base = metaBase || {}, fields = {};
+    for (const k of Object.keys(S.settings)) {
+      if (JSON.stringify(S.settings[k]) !== JSON.stringify(base[k])) fields[k] = JSON.parse(JSON.stringify(S.settings[k]));
+    }
+    if (!Object.keys(fields).length) return Promise.resolve();
+    metaBase = { ...base, ...fields };
+    return store.patch('meta', 'settings', fields).catch(e => console.warn('save settings', e));
+  };
   const byCreated = (a, b) => (a.createdAt || 0) - (b.createdAt || 0);
   // เรียงตามเวลาในวัน (รายการที่ไม่ใส่เวลาอยู่ท้าย) แล้วตามลำดับที่บันทึก
   const byTime = (a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || byCreated(a, b);
@@ -339,25 +351,38 @@
   // จัด Setup เป็นกลุ่มตามลำดับ SETUP_GROUPS: [[key, [names]]] (ข้ามกลุ่มว่าง)
   const groupSetups = names => SG_KEYS.map(g => [g, names.filter(s => setupGroupOf(s) === g)]).filter(([, a]) => a.length);
   const sortSetups = names => groupSetups(names).flatMap(([, a]) => a);
+  // แปลงรูปแบบค่าตั้งค่าเก่าครั้งเดียว — เรียกเฉพาะตอนได้ข้อมูลจากเซิร์ฟเวอร์จริง (ไม่ใช่แคชเก่า)
+  // คืนรายชื่อฟิลด์ที่ต้องบันทึกกลับ
+  function migrateMeta() {
+    const s = S.settings, keys = [];
+    if ((+s.sgVer || 0) < 2) { // v2.22: เพิ่ม Setup กลุ่มใหม่ + ย้าย Fibo ไปกลุ่มตำแหน่งราคา
+      s.setups = [...new Set([...s.setups, ...SETUPS_V2])].slice(0, 50);
+      if (s.setupGroups.Fibo === 'zone') { const { Fibo, ...rest } = s.setupGroups; s.setupGroups = rest; }
+      s.sgVer = 2; keys.push('setups', 'setupGroups', 'sgVer');
+    }
+    if (favsMigrated) keys.push('setupFavs');        // v2.25: BUY/SELL ในชุดโปรด → side
+    if (applyMeta.dirty) keys.push('lossLimit', 'target'); // v2.4: ลิมิตเงินบาท → USD
+    favsMigrated = false; applyMeta.dirty = false;
+    return keys;
+  }
+  // รับค่าตั้งค่าทั้งเอกสาร (จากเซิร์ฟเวอร์/แคช/ไฟล์ในเครื่อง) แล้วจำไว้เป็นฐานสำหรับ saveSettings
+  function receiveMeta(m, fromCache = false) {
+    favsMigrated = false; applyMeta.dirty = false;
+    applyMeta(m);
+    metaBase = m ? snapSettings() : {};
+    if (fromCache) { favsMigrated = false; applyMeta.dirty = false; return; }
+    const keys = migrateMeta();
+    if (keys.length) { keys.forEach(k => delete metaBase[k]); saveSettings(); }
+  }
   function applyMeta(m) {
     if (!m) return;
     const s = S.settings;
     if (posNum(m.rate)) s.rate = +m.rate;
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
     if (m.setupGroups && typeof m.setupGroups === 'object' && !Array.isArray(m.setupGroups)) s.setupGroups = cleanSetupGroups(m.setupGroups);
-    if (Array.isArray(m.setupFavs)) {
-      favsMigrated = false; s.setupFavs = cleanFavs(m.setupFavs);
-      if (favsMigrated) { favsMigrated = false; setTimeout(saveSettings, 0); }
-    }
+    if (Array.isArray(m.setupFavs)) { favsMigrated = false; s.setupFavs = cleanFavs(m.setupFavs); }
     if (m.sgMulti && typeof m.sgMulti === 'object') s.sgMulti = Object.fromEntries(SG_KEYS.filter(g => typeof m.sgMulti[g] === 'boolean').map(g => [g, m.sgMulti[g]]));
-    if (Array.isArray(m.setups)) {
-      s.sgVer = Math.max(+m.sgVer || 0, 1);
-      if (s.sgVer < 2) { // อัปเกรดครั้งเดียว: เพิ่ม Setup กลุ่มใหม่ + ย้าย Fibo ไปกลุ่มตำแหน่งราคา
-        s.setups = [...new Set([...s.setups, ...SETUPS_V2])].slice(0, 50);
-        if (s.setupGroups.Fibo === 'zone') { const { Fibo, ...rest } = s.setupGroups; s.setupGroups = rest; }
-        s.sgVer = 2; setTimeout(saveSettings, 0);
-      }
-    }
+    if (Array.isArray(m.setups)) s.sgVer = Math.max(+m.sgVer || 0, 1);
     // หมายเหตุ: ห้ามใช้ optNum(x) >= 0 ตรงๆ เพราะ null >= 0 เป็น true ใน JS
     const nonNeg = v => { const n = optNum(v); return n !== null && n >= 0 ? n : null; };
     // v2.4: ลิมิต/เป้าหมายเป็น USD เท่านั้น — ค่าเดิมที่ตั้งเป็นบาทแปลงเป็น USD ครั้งเดียวด้วยเรทที่บันทึกไว้
@@ -1372,7 +1397,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.26</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.27</p>`;
   }
 
   // =====================================================================
@@ -4018,8 +4043,6 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
   function showApp() { if (pinCfg()) lockApp(); show('app'); naStart(); }
 
   async function ensureAccount() {
-    // ค่าตั้งค่าที่ถูกแปลงรูปแบบตอนโหลด (เช่น ลิมิตเงินบาท → USD) ให้บันทึกกลับครั้งเดียว
-    if (applyMeta.dirty) { applyMeta.dirty = false; saveSettings(); }
     if (S.accounts.length) return;
     const a = { id: 'main', name: 'บัญชีหลัก', broker: '', createdAt: Date.now() };
     await store.put('accounts', a);
@@ -4030,7 +4053,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     const [acc, pnl, cash, trades, meta] = await Promise.all([
       store.list('accounts'), store.list('pnl'), store.list('cash'), store.list('trades'), store.get('meta', 'settings'),
     ]);
-    applyMeta(meta);
+    receiveMeta(meta);
     setCol('accounts', acc); setCol('pnl', pnl); setCol('cash', cash); setCol('trades', trades);
     await ensureAccount();
     render();
@@ -4053,8 +4076,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         }));
       }
       let firstMeta = true;
-      unsubs.push(store.watchDoc('meta', 'settings', m => {
-        applyMeta(m);
+      unsubs.push(store.watchDoc('meta', 'settings', (m, fromCache) => {
+        receiveMeta(m, fromCache);
         if (firstMeta) { firstMeta = false; done(); } else scheduleRender();
       }, err => { console.warn(err); if (firstMeta) { firstMeta = false; done(); } }));
     });

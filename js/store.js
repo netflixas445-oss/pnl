@@ -41,6 +41,11 @@
     list(col) { return this._run(col, 'readonly', os => os.getAll()); }
     async get(col, id) { return (await this._run(col, 'readonly', os => os.get(id))) || null; }
     async put(col, obj) { await this._run(col, 'readwrite', os => os.put(obj)); return obj; }
+    // เขียนเฉพาะบางฟิลด์ของเอกสาร (ฟิลด์อื่นคงเดิม)
+    async patch(col, id, fields) {
+      const old = (await this.get(col, id)) || {};
+      return this.put(col, { ...old, ...fields, id });
+    }
     remove(col, id) { return this._run(col, 'readwrite', os => os.delete(id)); }
     // บันทึกหลายรายการใน transaction เดียว (ทั้งหมดสำเร็จ หรือไม่สำเร็จเลย)
     putMany(col, list) { return this._run(col, 'readwrite', os => { let r = null; for (const o of list) r = os.put(o); return r; }); }
@@ -91,6 +96,12 @@
     async list(col) { const s = await this._col(col).get(); return s.docs.map(d => d.data()); }
     async get(col, id) { const d = await this._col(col).doc(id).get(); return d.exists ? d.data() : null; }
     async put(col, obj) { await settle(this._col(col).doc(obj.id).set(obj)); return obj; }
+    // v2.27: เขียนเฉพาะฟิลด์ที่เปลี่ยน (mergeFields = แทนค่าทั้งฟิลด์ ไม่แตะฟิลด์อื่น) กันเครื่องที่ข้อมูลเก่าเขียนทับทั้งเอกสาร
+    async patch(col, id, fields) {
+      const data = { ...fields, id };
+      await settle(this._col(col).doc(id).set(data, { mergeFields: Object.keys(data) }));
+      return data;
+    }
     remove(col, id) { return settle(this._col(col).doc(id).delete()); }
     // บันทึกหลายรายการด้วย batch (Firestore จำกัด 500 ต่อ batch → ใช้ทีละ 400)
     async putMany(col, list, onProgress) {
@@ -106,8 +117,10 @@
     watch(col, onData, onError) {
       return this._col(col).onSnapshot(s => onData(s.docs.map(d => d.data())), onError);
     }
+    // onData(data, fromCache): fromCache = ข้อมูลจากแคชในเครื่อง (อาจเก่า) ยังไม่ยืนยันกับเซิร์ฟเวอร์
     watchDoc(col, id, onData, onError) {
-      return this._col(col).doc(id).onSnapshot(d => onData(d.exists ? d.data() : null), onError);
+      return this._col(col).doc(id).onSnapshot({ includeMetadataChanges: true },
+        d => onData(d.exists ? d.data() : null, d.metadata.fromCache), onError);
     }
   }
 

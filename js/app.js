@@ -230,8 +230,45 @@
     }
     if (!Object.keys(fields).length) return Promise.resolve();
     metaBase = { ...base, ...fields };
+    histRecord('edit');
     return store.patch('meta', 'settings', fields).catch(e => console.warn('save settings', e));
   };
+  // v2.28: ประวัติค่าตั้งค่า (เก็บในเครื่องนี้ 15 ครั้งล่าสุด) — กู้คืนได้ถ้าค่าหาย/ถูกทับ
+  const HIST_KEY = 'ma3-settings-hist', HIST_MAX = 15, HIST_MERGE_MS = 10 * 60 * 1000;
+  const HIST_FIELDS = ['setups', 'setupGroups', 'sgMulti', 'setupFavs', 'checklist', 'lossLimit', 'target', 'contracts'];
+  const histLoad = () => { try { const h = JSON.parse(localStorage.getItem(HIST_KEY)); return Array.isArray(h) ? h.filter(x => x && x.data && x.at) : []; } catch { return []; } };
+  const histPick = () => Object.fromEntries(HIST_FIELDS.map(k => [k, JSON.parse(JSON.stringify(S.settings[k] ?? null))]));
+  function histRecord(src) {
+    try {
+      const h = histLoad(), data = histPick(), j = JSON.stringify(data), last = h[0];
+      if (last && JSON.stringify(last.data) === j) return;
+      const now = Date.now();
+      // แก้ต่อเนื่องในเครื่องนี้ภายใน 10 นาที = รวมเป็นรายการเดียว (กันประวัติเต็มเร็วตอนจัด Setup)
+      if (last && src === 'edit' && last.src === 'edit' && now - last.at < HIST_MERGE_MS) h.shift();
+      h.unshift({ at: now, src, data });
+      localStorage.setItem(HIST_KEY, JSON.stringify(h.slice(0, HIST_MAX)));
+    } catch (e) { console.warn('history', e); }
+  }
+  const histSummary = d => [`Setup ${(d.setups || []).length}`, `Checklist ${(d.checklist || []).length}`, `ชุดโปรด ${(d.setupFavs || []).length}`].join(' · ');
+  const HIST_NAMES = { setups: 'Setup', setupGroups: 'กลุ่ม Setup', sgMulti: 'โหมดเลือกกลุ่ม', setupFavs: 'ชุดโปรด', checklist: 'Checklist', lossLimit: 'ลิมิตขาดทุน', target: 'เป้าหมาย', contracts: 'ขนาดสัญญา' };
+  const histDiff = d => HIST_FIELDS.filter(k => JSON.stringify(d[k] ?? null) !== JSON.stringify(S.settings[k] ?? null)).map(k => HIST_NAMES[k]);
+  function histHtml() {
+    const h = histLoad();
+    const fmt = ts => { const d = new Date(ts); return `${d.getDate()}/${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    return `<section class="card">
+      <h3>↩️ ประวัติค่าตั้งค่า</h3>
+      <p class="muted small">เก็บ Setup · กลุ่ม · ชุดโปรด · Checklist · ลิมิต/เป้าหมาย · ขนาดสัญญา ไว้ในเครื่องนี้ ${HIST_MAX} ครั้งล่าสุด<br>ถ้าค่าหายหรือถูกทับ กด "กู้คืน" ที่รายการก่อนหน้าได้ (กู้แล้วซิงก์ไปทุกเครื่อง · กู้ซ้ำกลับได้)</p>
+      ${h.length ? `<div class="hist-list">${h.map((x, i) => {
+        const diff = histDiff(x.data);
+        return `<details class="hist-row"><summary><span><b>${fmt(x.at)}</b> <small class="muted">${x.src === 'edit' ? 'แก้ในเครื่องนี้' : 'ซิงก์จากเซิร์ฟเวอร์'}</small><br><small>${histSummary(x.data)}</small></span>
+          ${diff.length ? `<button type="button" class="btn small" data-act="hist-restore" data-i="${i}">กู้คืน</button>` : '<small class="muted">= ปัจจุบัน</small>'}</summary>
+          <div class="hist-body small">${diff.length ? `<div class="muted">ต่างจากปัจจุบัน: ${diff.join(', ')}</div>` : ''}
+            <div><b>Setup:</b> ${esc((x.data.setups || []).join(', ')) || '-'}</div>
+            <div><b>ชุดโปรด:</b> ${esc((x.data.setupFavs || []).map(f => `${f.side === 'sell' ? '🔴' : f.side === 'buy' ? '🟢' : ''}${f.name}`).join(' | ')) || '-'}</div>
+            <div><b>Checklist:</b> ${(x.data.checklist || []).length ? `<ol>${x.data.checklist.map(c => `<li>${esc(c.text || '')}</li>`).join('')}</ol>` : '-'}</div></div></details>`;
+      }).join('')}</div>` : '<p class="muted small">ยังไม่มีประวัติ (จะเริ่มเก็บตั้งแต่ตอนนี้)</p>'}
+    </section>`;
+  }
   const byCreated = (a, b) => (a.createdAt || 0) - (b.createdAt || 0);
   // เรียงตามเวลาในวัน (รายการที่ไม่ใส่เวลาอยู่ท้าย) แล้วตามลำดับที่บันทึก
   const byTime = (a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || byCreated(a, b);
@@ -372,6 +409,7 @@
     metaBase = m ? snapSettings() : {};
     if (fromCache) { favsMigrated = false; applyMeta.dirty = false; return; }
     const keys = migrateMeta();
+    if (m) histRecord('sync');
     if (keys.length) { keys.forEach(k => delete metaBase[k]); saveSettings(); }
   }
   function applyMeta(m) {
@@ -1386,6 +1424,8 @@
           <button class="btn primary" data-act="pin-set">ตั้ง PIN</button>`}
       </section>
 
+      ${histHtml()}
+
       <section class="card">
         <h3>💾 สำรองข้อมูล</h3>
         <p class="muted small">ดาวน์โหลดข้อมูลทั้งหมดเป็นไฟล์ .json เก็บไว้ หรือนำเข้าจากไฟล์<br>
@@ -1397,7 +1437,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.27</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.28</p>`;
   }
 
   // =====================================================================
@@ -3871,6 +3911,16 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         if (!SG_KEYS.includes(g)) break;
         S.settings.setupGroups = { ...S.settings.setupGroups, [v]: g };
         saveSettings(); closeModal(); render(); toast(`ย้าย ${v} → กลุ่ม${SG_PLAIN[g]}`); break;
+      }
+      case 'hist-restore': {
+        e.preventDefault(); // ปุ่มอยู่ใน <summary> — ไม่ต้องเปิด/ปิดรายละเอียด
+        const x = histLoad()[+t.dataset.i]; if (!x) break;
+        const diff = histDiff(x.data);
+        if (!diff.length) { toast('ค่านี้เหมือนปัจจุบันอยู่แล้ว'); break; }
+        if (!(await confirmBox(`กู้คืนค่าตั้งค่าจาก ${new Date(x.at).toLocaleString('th-TH')}? จะเปลี่ยน: ${diff.join(', ')} (ค่าปัจจุบันยังอยู่ในประวัติ กู้กลับได้)`, 'กู้คืน'))) break;
+        histRecord('sync'); // เก็บค่าปัจจุบันไว้ก่อน (ถ้ายังไม่มีในประวัติ) — ไม่ถูกรวมกับรายการแก้ไข
+        applyMeta({ ...JSON.parse(JSON.stringify(x.data)), sgVer: S.settings.sgVer });
+        saveSettings(); render(); toast('กู้คืนค่าตั้งค่าแล้ว ✓'); break;
       }
       case 'fav-apply': {
         const f = S.settings.setupFavs[+t.dataset.i], box = $('#setupChips'); if (!f || !box) break;

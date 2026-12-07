@@ -517,3 +517,11 @@ details.guide p { font-size: 14px; line-height: 1.6; margin: 8px 0; }
 body.has-na #app { padding-top: 64px; }
 body.has-na .topbar { top: 64px; }
 
+
+/* v2.28 settings history */
+.hist-list { display: flex; flex-direction: column; gap: 6px; }
+.hist-row { background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.hist-row summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.hist-row summary::-webkit-details-marker { display: none; }
+.hist-body { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; line-height: 1.5; }
+.hist-body ol { margin: 2px 0 0 18px; padding: 0; }

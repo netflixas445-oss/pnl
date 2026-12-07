@@ -242,7 +242,7 @@
     try {
       const h = histLoad(), data = histPick(), j = JSON.stringify(data), last = h[0];
       if (last && JSON.stringify(last.data) === j) return;
-      const now = Date.now();
+      const now = Math.max(Date.now(), last ? last.at + 1 : 0); // เวลาไม่ซ้ำกัน (ใช้ระบุรายการตอนกู้คืน)
       // แก้ต่อเนื่องในเครื่องนี้ภายใน 10 นาที = รวมเป็นรายการเดียว (กันประวัติเต็มเร็วตอนจัด Setup)
       if (last && src === 'edit' && last.src === 'edit' && now - last.at < HIST_MERGE_MS) h.shift();
       h.unshift({ at: now, src, data });
@@ -261,7 +261,7 @@
       ${h.length ? `<div class="hist-list">${h.map((x, i) => {
         const diff = histDiff(x.data);
         return `<details class="hist-row"><summary><span><b>${fmt(x.at)}</b> <small class="muted">${x.src === 'edit' ? 'แก้ในเครื่องนี้' : 'ซิงก์จากเซิร์ฟเวอร์'}</small><br><small>${histSummary(x.data)}</small></span>
-          ${diff.length ? `<button type="button" class="btn small" data-act="hist-restore" data-i="${i}">กู้คืน</button>` : '<small class="muted">= ปัจจุบัน</small>'}</summary>
+          ${diff.length ? `<button type="button" class="btn small" data-act="hist-restore" data-at="${x.at}">กู้คืน</button>` : '<small class="muted">= ปัจจุบัน</small>'}</summary>
           <div class="hist-body small">${diff.length ? `<div class="muted">ต่างจากปัจจุบัน: ${diff.join(', ')}</div>` : ''}
             <div><b>Setup:</b> ${esc((x.data.setups || []).join(', ')) || '-'}</div>
             <div><b>ชุดโปรด:</b> ${esc((x.data.setupFavs || []).map(f => `${f.side === 'sell' ? '🔴' : f.side === 'buy' ? '🟢' : ''}${f.name}`).join(' | ')) || '-'}</div>
@@ -1437,7 +1437,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.28</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.29</p>`;
   }
 
   // =====================================================================
@@ -3914,7 +3914,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       }
       case 'hist-restore': {
         e.preventDefault(); // ปุ่มอยู่ใน <summary> — ไม่ต้องเปิด/ปิดรายละเอียด
-        const x = histLoad()[+t.dataset.i]; if (!x) break;
+        // ระบุด้วยเวลา (ไม่ใช่ลำดับ) — ถ้ามีประวัติใหม่เข้ามาระหว่างนั้น ลำดับจะเลื่อน
+        const x = histLoad().find(h => String(h.at) === t.dataset.at); if (!x) { toast('ไม่พบรายการนี้แล้ว ลองใหม่'); render(); break; }
         const diff = histDiff(x.data);
         if (!diff.length) { toast('ค่านี้เหมือนปัจจุบันอยู่แล้ว'); break; }
         if (!(await confirmBox(`กู้คืนค่าตั้งค่าจาก ${new Date(x.at).toLocaleString('th-TH')}? จะเปลี่ยน: ${diff.join(', ')} (ค่าปัจจุบันยังอยู่ในประวัติ กู้กลับได้)`, 'กู้คืน'))) break;
@@ -4127,8 +4128,10 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       }
       let firstMeta = true;
       unsubs.push(store.watchDoc('meta', 'settings', (m, fromCache) => {
+        const before = JSON.stringify(S.settings);
         receiveMeta(m, fromCache);
-        if (firstMeta) { firstMeta = false; done(); } else scheduleRender();
+        // วาดใหม่เฉพาะเมื่อค่าเปลี่ยนจริง (สถานะแคช/ยืนยันการเขียนเปลี่ยนอย่างเดียว ไม่ต้องวาด — กันช่องที่กำลังพิมพ์หาย)
+        if (firstMeta) { firstMeta = false; done(); } else if (JSON.stringify(S.settings) !== before) scheduleRender();
       }, err => { console.warn(err); if (firstMeta) { firstMeta = false; done(); } }));
     });
     await ensureAccount();

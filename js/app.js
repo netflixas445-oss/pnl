@@ -1437,7 +1437,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.29</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.30</p>`;
   }
 
   // =====================================================================
@@ -2161,13 +2161,14 @@
   function parseMt5(text) {
     const doc = new DOMParser().parseFromString(text, 'text/html');
     const pos = [], deals = [];
-    let mode = null, H = null;
+    let mode = null, H = null, isReport = false;
     const cm = (doc.body ? doc.body.textContent : '').match(/\((USD|USC|EUR|GBP|JPY|THB)[,\s ]/);
     const currency = cm ? cm[1] : 'USD';
     for (const tr of doc.querySelectorAll('tr')) {
       if (tr.querySelector('th')) { mode = null; continue; } // หัวข้อ section ใหม่
       const cells = [...tr.children].filter(c => !c.classList.contains('hidden')).map(c => c.textContent.replace(/ /g, ' ').trim());
       const has = k => cells.includes(k);
+      if (has('Volume')) isReport = true;
       if (has('Volume') && has('S / L') && has('Swap')) { mode = 'pos'; H = { vol: cells.indexOf('Volume'), sl: cells.indexOf('S / L'), tp: cells.indexOf('T / P'), swap: cells.indexOf('Swap') }; continue; }
       if (has('Volume') && has('Balance')) { mode = 'deal'; H = { bal: cells.indexOf('Balance') }; continue; }
       if (has('Volume') && has('S / L')) { mode = 'order'; continue; }
@@ -2184,7 +2185,7 @@
       }
     }
     return {
-      currency,
+      currency, isReport,
       pos: pos.filter(p => /^\d+$/.test(p.id) && MT5_DT.test(p.close) && p.profit != null && (p.type === 'buy' || p.type === 'sell')),
       deals: deals.filter(d => /^\d+$/.test(d.id) && d.amount),
     };
@@ -2197,7 +2198,12 @@
       const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf);
       const enc = u8[0] === 0xFF && u8[1] === 0xFE ? 'utf-16le' : u8[0] === 0xFE && u8[1] === 0xFF ? 'utf-16be' : 'utf-8';
       const parsed = parseMt5(new TextDecoder(enc).decode(buf));
-      if (!parsed.pos.length && !parsed.deals.length) return toast('ไม่พบข้อมูลในไฟล์ (ต้องเป็นไฟล์ Report แบบ HTML จาก MT5)', 5000);
+      if (!parsed.pos.length && !parsed.deals.length) {
+        // v2.30: แยกกรณี "เป็น Report จริงแต่ไม่มีรายการ" (มักเลือกช่วงวันที่/บัญชีผิดตอนส่งออก) ออกจาก "ไม่ใช่ไฟล์ Report"
+        return toast(parsed.isReport
+          ? 'ไฟล์ Report นี้ไม่มีออเดอร์ที่ปิดแล้วหรือรายการฝาก/ถอนเลย — ตรวจช่วงวันที่ที่เลือกตอนส่งออก และบัญชีที่ล็อกอินใน MT5'
+          : 'ไม่พบข้อมูลในไฟล์ (ต้องเป็นไฟล์ Report แบบ HTML จาก MT5)', 7000);
+      }
       mt5 = parsed;
       openMt5Preview();
     } catch (err) { console.error(err); toast('อ่านไฟล์ไม่ได้: ' + errMsg(err), 5000); }

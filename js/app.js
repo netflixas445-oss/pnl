@@ -53,6 +53,20 @@
     ['fomo', '🏃 FOMO'], ['revenge', '😤 เอาคืน'], ['tired', '😴 เหนื่อย'], ['bored', '😐 เบื่อ']];
   const MOOD_LABEL = Object.fromEntries(MOODS);
   const RESULTS = [['tp', 'ชน TP'], ['sl', 'ชน SL'], ['be', 'เสมอทุน'], ['manual', 'ปิดเอง']];
+  // v2.33: 🚪 กติกาปิดก่อน TP — ตั้งไว้ล่วงหน้า แล้วบันทึกว่าออเดอร์ "ปิดเอง" ปิดเพราะกติกาข้อไหน หรือนอกแผน (อารมณ์)
+  const DEFAULT_EXIT_RULES = [
+    { id: 'ex1', text: 'ราคาไปถึง 1R แล้วเกิดแท่งกลับตัว → ปิด' },
+    { id: 'ex2', text: 'เกิด CHoCH สวนทางใน TF ที่เข้า → ปิด' },
+    { id: 'ex3', text: 'มีข่าว 🔥 ภายใน 15 นาที → ปิด/ลด lot' },
+    { id: 'ex4', text: 'ชนโซน/Swing ฝั่งตรงข้ามก่อน TP → ปิดครึ่ง' },
+    { id: 'ex5', text: 'ถือข้าม Session / นานเกินแผนแล้วไม่ไปไหน → ปิด' },
+  ];
+  const WHY_OFF = '⚠️ นอกแผน (อารมณ์)', WHY_NONE = '❔ ยังไม่ระบุ';
+  // closeWhy: { plan: true, t: ข้อความกติกา ณ ตอนบันทึก } | { plan: false, t: '' } | null
+  const cleanWhy = w => (!w || typeof w !== 'object' ? null
+    : w.plan === true && typeof w.t === 'string' && w.t.trim() ? { plan: true, t: w.t.trim().slice(0, 80) }
+      : w.plan === false ? { plan: false, t: '' } : null);
+  const whyLabel = t => (t.closeWhy ? (t.closeWhy.plan ? '✓ ตามแผน' : WHY_OFF) : WHY_NONE);
   const RESULT_LABEL = Object.fromEntries(RESULTS);
   // v2.22: Setup ใหม่ของกลุ่ม ตำแหน่งราคา / TF ของโซน (เพิ่มให้ผู้ใช้เดิมครั้งเดียวผ่าน sgVer)
   const SETUPS_V2 = ['Discount', 'Premium', 'OTE 0.618-0.786', 'H4', 'H1', 'M15'];
@@ -121,6 +135,7 @@
       kind: r.kind === 'real' || r.kind === 'test' ? r.kind : (isId(r.mt5Id) ? 'real' : 'test'), // ✅ จริง / 🧪 ทดสอบ
       // Checklist ก่อนเข้า (เฉพาะออเดอร์ทดสอบ) เก็บข้อความของข้อ ณ วันที่บันทึก → แก้รายการในตั้งค่าทีหลังประวัติไม่เพี้ยน
       checks: Array.isArray(r.checks) ? r.checks.filter(c => c && typeof c.t === 'string' && c.t.trim()).slice(0, 30).map(c => ({ t: c.t.trim().slice(0, 80), ok: c.ok === true })) : [],
+      closeWhy: r.result === 'manual' ? cleanWhy(r.closeWhy) : null, // เหตุผลที่ปิดก่อน TP (เฉพาะผล "ปิดเอง")
       pnl: optNum(r.pnl), currency: cur2(r.currency), rate: posNum(r.rate),
       commission: optNum(r.commission), swap: optNum(r.swap),
       note: String(r.note || ''), link: safeUrl(r.link), imageIds: ids(r.imageIds),
@@ -162,6 +177,7 @@
       lossLimit: { value: 0, unit: 'USD' }, target: { value: 0, cur: 'USD' },
       lastBackup: 0, backupSnooze: 0,
       contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
+      exitRules: DEFAULT_EXIT_RULES.map(r => ({ ...r })), // 🚪 กติกาปิดก่อน TP [{ id, text }]
       checklist: [], // ✅ Checklist ก่อนเข้าออเดอร์ [{ id, text, auto: ''|'rr'|'limit', rr }]
     },
   };
@@ -235,7 +251,7 @@
   };
   // v2.28: ประวัติค่าตั้งค่า (เก็บในเครื่องนี้ 15 ครั้งล่าสุด) — กู้คืนได้ถ้าค่าหาย/ถูกทับ
   const HIST_KEY = 'ma3-settings-hist', HIST_MAX = 15, HIST_MERGE_MS = 10 * 60 * 1000;
-  const HIST_FIELDS = ['setups', 'setupGroups', 'sgMulti', 'setupFavs', 'checklist', 'lossLimit', 'target', 'contracts'];
+  const HIST_FIELDS = ['setups', 'setupGroups', 'sgMulti', 'setupFavs', 'checklist', 'exitRules', 'lossLimit', 'target', 'contracts'];
   const histLoad = () => { try { const h = JSON.parse(localStorage.getItem(HIST_KEY)); return Array.isArray(h) ? h.filter(x => x && x.data && x.at) : []; } catch { return []; } };
   const histPick = () => Object.fromEntries(HIST_FIELDS.map(k => [k, JSON.parse(JSON.stringify(S.settings[k] ?? null))]));
   function histRecord(src) {
@@ -250,14 +266,14 @@
     } catch (e) { console.warn('history', e); }
   }
   const histSummary = d => [`Setup ${(d.setups || []).length}`, `Checklist ${(d.checklist || []).length}`, `ชุดโปรด ${(d.setupFavs || []).length}`].join(' · ');
-  const HIST_NAMES = { setups: 'Setup', setupGroups: 'กลุ่ม Setup', sgMulti: 'โหมดเลือกกลุ่ม', setupFavs: 'ชุดโปรด', checklist: 'Checklist', lossLimit: 'ลิมิตขาดทุน', target: 'เป้าหมาย', contracts: 'ขนาดสัญญา' };
+  const HIST_NAMES = { setups: 'Setup', setupGroups: 'กลุ่ม Setup', sgMulti: 'โหมดเลือกกลุ่ม', setupFavs: 'ชุดโปรด', checklist: 'Checklist', exitRules: 'กติกาปิดก่อน TP', lossLimit: 'ลิมิตขาดทุน', target: 'เป้าหมาย', contracts: 'ขนาดสัญญา' };
   const histDiff = d => HIST_FIELDS.filter(k => JSON.stringify(d[k] ?? null) !== JSON.stringify(S.settings[k] ?? null)).map(k => HIST_NAMES[k]);
   function histHtml() {
     const h = histLoad();
     const fmt = ts => { const d = new Date(ts); return `${d.getDate()}/${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
     return `<section class="card">
       <h3>↩️ ประวัติค่าตั้งค่า</h3>
-      <p class="muted small">เก็บ Setup · กลุ่ม · ชุดโปรด · Checklist · ลิมิต/เป้าหมาย · ขนาดสัญญา ไว้ในเครื่องนี้ ${HIST_MAX} ครั้งล่าสุด<br>ถ้าค่าหายหรือถูกทับ กด "กู้คืน" ที่รายการก่อนหน้าได้ (กู้แล้วซิงก์ไปทุกเครื่อง · กู้ซ้ำกลับได้)</p>
+      <p class="muted small">เก็บ Setup · กลุ่ม · ชุดโปรด · Checklist · กติกาปิด · ลิมิต/เป้าหมาย · ขนาดสัญญา ไว้ในเครื่องนี้ ${HIST_MAX} ครั้งล่าสุด<br>ถ้าค่าหายหรือถูกทับ กด "กู้คืน" ที่รายการก่อนหน้าได้ (กู้แล้วซิงก์ไปทุกเครื่อง · กู้ซ้ำกลับได้)</p>
       ${h.length ? `<div class="hist-list">${h.map((x, i) => {
         const diff = histDiff(x.data);
         return `<details class="hist-row"><summary><span><b>${fmt(x.at)}</b> <small class="muted">${x.src === 'edit' ? 'แก้ในเครื่องนี้' : 'ซิงก์จากเซิร์ฟเวอร์'}</small><br><small>${histSummary(x.data)}</small></span>
@@ -418,6 +434,7 @@
     if (posNum(m.rate)) s.rate = +m.rate;
     if (Array.isArray(m.setups)) s.setups = [...new Set(m.setups.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 50);
     if (m.setupGroups && typeof m.setupGroups === 'object' && !Array.isArray(m.setupGroups)) s.setupGroups = cleanSetupGroups(m.setupGroups);
+    if (Array.isArray(m.exitRules)) s.exitRules = m.exitRules.filter(c => c && isId(c.id) && typeof c.text === 'string' && c.text.trim()).slice(0, 20).map(c => ({ id: c.id, text: c.text.trim().slice(0, 80) }));
     if (Array.isArray(m.setupFavs)) { favsMigrated = false; s.setupFavs = cleanFavs(m.setupFavs); }
     if (m.sgMulti && typeof m.sgMulti === 'object') s.sgMulti = Object.fromEntries(SG_KEYS.filter(g => typeof m.sgMulti[g] === 'boolean').map(g => [g, m.sgMulti[g]]));
     if (Array.isArray(m.setups)) s.sgVer = Math.max(+m.sgVer || 0, 1);
@@ -1049,6 +1066,9 @@
         </div>
         ${t.setups.length ? `<div class="chips mini">${sortSetups(t.setups).map(s => `<span class="chip on">${esc(s)}</span>`).join('')}</div>` : ''}
         <div class="item-meta">
+          ${t.result === 'manual' ? (t.closeWhy
+            ? `<span class="why ${t.closeWhy.plan ? 'ok' : 'off'}" data-act="why-open" data-id="${esc(t.id)}" title="${esc(t.closeWhy.plan ? t.closeWhy.t : 'ปิดนอกแผน')}">${t.closeWhy.plan ? '🚪 ตามแผน' : '⚠️ นอกแผน'}</span>`
+            : `<span class="why ask" data-act="why-open" data-id="${esc(t.id)}">🚪 ปิดเพราะ?</span>`) : ''}
           ${t.time ? `<span>🕐 ${t.time}</span>` : ''}
           ${t.commission ? `<span>คอม -${fmtMoney(t.commission, t.currency)}</span>` : ''}
           ${t.swap ? `<span>swap <span class="${cls(t.swap)}">${fmtMoney(t.swap, t.currency, true)}</span></span>` : ''}
@@ -1212,6 +1232,7 @@
           <p class="muted small stat-note">เฉลี่ย = กำไรเฉลี่ยต่อออเดอร์ที่มีผลกำไร/ขาดทุน (ตัวบอกว่าทำเงินจริงไหม) · PF = กำไรรวม ÷ ขาดทุนรวม (มากกว่า 1 = ได้กำไร) · แถวจาง = น้อยกว่า ${FEW_N} ออเดอร์ ยังสรุปไม่ได้</p>
           ${setupTables(list)}
           ${ckTables(list)}
+          ${whyTables(list)}
           ${timed.length ? `${statTable('Session', groupStats(timed, t => [SESS_LABEL[sessionOf(t.time)]]))}
             <div class="lbl">กำไรตามชั่วโมง (เวลาไทย)</div>
             <div class="chart-box short"><canvas id="hrChart"></canvas></div>` : '<p class="muted small">ใส่เวลาในออเดอร์เพื่อดูผลตาม Session และรายชั่วโมง</p>'}
@@ -1412,6 +1433,8 @@
 
       ${ckSettingsHtml()}
 
+      ${whySettingsHtml()}
+
       <section class="card">
         <h3>บัญชีเทรด</h3>
         ${S.accounts.map(a => `<div class="acc-row"><span>🏦 ${esc(a.name)}${a.broker ? ` <small class="muted">· ${esc(a.broker)}</small>` : ''}</span>
@@ -1442,7 +1465,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.32</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.33</p>`;
   }
 
   // =====================================================================
@@ -1609,6 +1632,7 @@
         </details>
         <div class="lbl">ผลลัพธ์</div>
         ${seg('result', RESULTS, e.result, true)}
+        ${whyBoxHtml(e)}
         <div class="lbl">กำไร/ขาดทุนของออเดอร์ <small class="muted">(ไม่บังคับ · ไม่รวมกับยอดพอร์ต)</small></div>
         ${seg('pside', [['win', 'กำไร', 'g'], ['loss', 'ขาดทุน', 'r']], e.pnl < 0 ? 'loss' : 'win')}
         <div class="row2">
@@ -1693,6 +1717,42 @@
     return statTable('Checklist', groupStats(withCk, t => [ckOkCount(t) === t.checks.length ? '✅ ครบทุกข้อ' : '⚠️ ไม่ครบ']))
       + statTable('ข้ามข้อ', groupStats(withCk.filter(t => t.checks.some(c => !c.ok)), t => t.checks.filter(c => !c.ok).map(c => c.t)));
   }
+  // ฟอร์มออเดอร์: กล่อง "เหตุผลที่ปิดก่อน TP" (แสดงเมื่อผลเป็น ปิดเอง · ติ๊กเปิด/ปิดได้)
+  function whyBoxHtml(e) {
+    const w = e.closeWhy, rules = S.settings.exitRules.map(r => r.text);
+    if (w && w.plan && !rules.includes(w.t)) rules.push(w.t); // กติกาที่ถูกลบไปแล้วแต่ออเดอร์นี้เคยใช้
+    return `<div class="ck-box why-box ${w ? 'on' : ''} ${e.result === 'manual' ? '' : 'hidden'}" id="whyBox">
+      <div class="ck-head"><label class="ck-toggle"><input type="checkbox" id="whyOn" ${w ? 'checked' : ''}> <b>🚪 บันทึกเหตุผลที่ปิดก่อน TP</b></label></div>
+      <div id="whyBody" class="${w ? '' : 'hidden'}"><div class="ck-list">
+        ${rules.map(r => `<label class="ck-item"><input type="radio" name="why" value="${esc(r)}" ${w && w.plan && w.t === r ? 'checked' : ''}><span>${esc(r)}</span></label>`).join('')}
+        <label class="ck-item off"><input type="radio" name="why" value="__off" ${w && !w.plan ? 'checked' : ''}><span>${WHY_OFF} — ไม่ได้อยู่ในกติกา</span></label>
+      </div>${rules.length ? '' : '<p class="muted small">ยังไม่มีกติกา — เพิ่มได้ที่ ตั้งค่า → 🚪 กติกาปิดก่อน TP</p>'}</div>
+    </div>`;
+  }
+  function whySettingsHtml() {
+    const L = S.settings.exitRules;
+    return `<section class="card">
+      <h3>🚪 กติกาปิดก่อน TP</h3>
+      <p class="muted small">ตั้งไว้ล่วงหน้าว่าจะปิดหรือเลื่อน SL เมื่อเกิดอะไร — ออเดอร์ที่ผลเป็น "ปิดเอง" แตะ "🚪 ปิดเพราะ?" บนการ์ด เพื่อเลือกข้อที่ใช้ หรือ "นอกแผน"
+        · หน้าวิเคราะห์จะเทียบผล ตามแผน vs นอกแผน · แก้/ลบทีหลังได้ ออเดอร์เดิมไม่เพี้ยน</p>
+      ${L.length ? `<div class="ck-rules">${L.map((c, i) => `<div class="ck-rule">
+        <span class="grow">${i + 1}. ${esc(c.text)}</span>
+        <button class="btn small" data-act="ex-up" data-id="${esc(c.id)}" ${i === 0 ? 'disabled' : ''} aria-label="ขึ้น">↑</button>
+        <button class="btn small" data-act="ex-down" data-id="${esc(c.id)}" ${i === L.length - 1 ? 'disabled' : ''} aria-label="ลง">↓</button>
+        <button class="btn small danger" data-act="ex-del" data-id="${esc(c.id)}" aria-label="ลบ">✕</button></div>`).join('')}</div>`
+        : '<p class="muted small">ยังไม่มีกติกา</p>'}
+      <div class="inline"><input id="exText" type="text" maxlength="80" placeholder="เช่น ราคาชน PDH ก่อน TP → ปิดครึ่ง">
+        <button class="btn primary" data-act="ex-add">เพิ่ม</button></div>
+    </section>`;
+  }
+  // ตารางวิเคราะห์ออเดอร์ "ปิดเอง": ตามแผน vs นอกแผน + ผลรายกติกา
+  function whyTables(list) {
+    const man = list.filter(t => t.result === 'manual');
+    if (!man.length) return '';
+    const plan = man.filter(t => t.closeWhy && t.closeWhy.plan);
+    return statTable('🚪 ปิดเองก่อน TP', groupStats(man, t => [whyLabel(t)]))
+      + (plan.length ? statTable('กติกาที่ใช้ปิด', groupStats(plan, t => [t.closeWhy.t])) : '');
+  }
   function ckSettingsHtml() {
     const L = S.settings.checklist;
     return `<section class="card">
@@ -1728,6 +1788,7 @@
     }
     $('#rrInfo').innerHTML = parts.join(' · ') || '<span class="muted">ใส่จุดเข้า + SL แล้วระบบคำนวณ R ให้อัตโนมัติ</span>';
     updateChecklist(f, t);
+    const wb = $('#whyBox'); if (wb) wb.classList.toggle('hidden', t.result !== 'manual');
     // กำไรสุทธิ
     const amt = g('amount');
     const net = amt == null ? null : (f.elements.pside.value === 'loss' ? -amt : amt) - (g('commission') || 0) + (g('swap') || 0);
@@ -1958,9 +2019,15 @@
     const checks = ckEnabled ? ckItems.map(i => ({ t: i.t, ok: !!i.ok })) : [];
     const miss = checks.filter(c => !c.ok);
     if (miss.length && !(await confirmBox(`Checklist ยังไม่ครบ ${miss.length} ข้อ: ${miss.map(c => c.t).join(', ')} — บันทึกต่อไหม?`, 'บันทึกต่อ'))) return;
+    let closeWhy = null;
+    if (fd.get('result') === 'manual' && form.querySelector('#whyOn') && form.querySelector('#whyOn').checked) {
+      const wv = fd.get('why');
+      if (!wv) return toast('เลือกเหตุผลที่ปิดก่อน TP หรือเอาติ๊ก "บันทึกเหตุผล" ออก');
+      closeWhy = wv === '__off' ? { plan: false, t: '' } : { plan: true, t: String(wv) };
+    }
     const imgs = formImgs.slice(), removed = removedImgs.slice();
     const rec = cleanTrade({
-      id: id || uid(), ...c, symbol, side: fd.get('side'), ...nums, checks,
+      id: id || uid(), ...c, symbol, side: fd.get('side'), ...nums, checks, closeWhy,
       setups: sortSetups($$('#setupChips .chip.on', form).map(b => b.dataset.v)),
       result: fd.get('result') || null, pnl, kind,
       closeDate: old ? old.closeDate : undefined, closeTime: old ? old.closeTime : undefined, // วันที่ปิดจาก MT5 ต้องไม่หายเมื่อแก้ไข
@@ -2429,6 +2496,7 @@
       `tp=${t.tp ?? '-'}`, `exit=${t.exit ?? '-'}`, `ผล=${t.result ? RESULT_LABEL[t.result] : '-'}`, `net=${net == null ? '-' : net}`,
       `R=${r == null ? '-' : r.toFixed(2)}`, `session=${SESS_LABEL[sessionOf(t.time)] || '-'}`,
       t.setups.length ? `setup=${sortSetups(t.setups).map(s => `${SG_PLAIN[setupGroupOf(s)]}:${s}`).join(' / ')}` : '',
+      t.result === 'manual' ? `ปิดเพราะ=${t.closeWhy ? (t.closeWhy.plan ? `กติกา"${t.closeWhy.t}"` : 'นอกแผน(อารมณ์)') : 'ไม่ระบุ'}` : '',
       t.checks.length ? `checklist=${t.checks.filter(c => c.ok).length}/${t.checks.length}${t.checks.some(c => !c.ok) ? ` ข้าม:[${t.checks.filter(c => !c.ok).map(c => c.t).join('; ')}]` : ''}` : '',
       t.note ? `note="${t.note.replace(/\s+/g, ' ').slice(0, 160)}"` : ''].filter(Boolean).join(' | ');
   }
@@ -2452,6 +2520,7 @@
       hours.length ? `ตามชั่วโมง:\n${hours.map(g => `  - ${g.k}: ${g.n} ออเดอร์, win ${g.w + g.l ? Math.round((g.w / (g.w + g.l)) * 100) : 0}%, net ${round2(g.pnl)}`).join('\n')}` : '',
       `ตามวัน:\n${grp('', t => [WD_NAME[dow(t.date)]])}`,
       `ตามฝั่ง:\n${grp('', t => [t.side.toUpperCase()])}`,
+      list.some(t => t.result === 'manual') ? `ออเดอร์ปิดเองก่อน TP (ตามกติกาที่ตั้งไว้ vs นอกแผน):\n${grp('', t => (t.result === 'manual' ? [whyLabel(t)] : []))}` : '',
       ...SG_KEYS.filter(g => list.some(t => t.setups.some(s => setupGroupOf(s) === g))).map(g =>
         `ตาม Setup กลุ่ม${SG_PLAIN[g]}:\n${grp('', t => { const a = t.setups.filter(s => setupGroupOf(s) === g); return a.length ? a : ['ไม่ระบุ']; })}`),
       list.some(t => t.setups.length > 1) ? `ตามชุด Setup ที่ใช้คู่กัน (5 ชุดที่กำไรมากสุด/น้อยสุด):\n${(() => {
@@ -2465,7 +2534,8 @@
     const L = S.settings.lossLimit, T = S.settings.target;
     return [`ยอดพอร์ตปัจจุบัน ${round2(balanceIn())} USD`,
       L.value > 0 ? `ลิมิตขาดทุนต่อวันที่ตั้งไว้: ${L.unit === 'PCT' ? L.value + '% ของพอร์ต' : L.value + ' USD'}` : 'ยังไม่ได้ตั้งลิมิตขาดทุนต่อวัน',
-      T.value > 0 ? `เป้ากำไรต่อเดือน: ${T.value} USD` : ''].filter(Boolean).join(' | ');
+      T.value > 0 ? `เป้ากำไรต่อเดือน: ${T.value} USD` : '',
+      S.settings.exitRules.length ? `กติกาปิดก่อน TP ที่ผู้ใช้ตั้งไว้: ${S.settings.exitRules.map((r, i) => `${i + 1}) ${r.text}`).join(' ')}` : ''].filter(Boolean).join(' | ');
   }
   // AI ใช้เฉพาะออเดอร์จริงเป็นหลัก · ออเดอร์ทดสอบส่งแยกหัวข้อเมื่อผู้ใช้เลือก "รวมออเดอร์ทดสอบ"
   const aiTrades = pred => S.trades.filter(t => inAcc(t) && isUSD(t) && pred(t));
@@ -3511,6 +3581,9 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       if (data.settings && Array.isArray(data.settings.checklist) && !S.settings.checklist.length) {
         applyMeta({ checklist: data.settings.checklist }); saveSettings();
       }
+      if (data.settings && Array.isArray(data.settings.exitRules) && JSON.stringify(S.settings.exitRules) === JSON.stringify(DEFAULT_EXIT_RULES)) {
+        applyMeta({ exitRules: data.settings.exitRules }); saveSettings();
+      }
       if (data.settings && Array.isArray(data.settings.setups)) {
         S.settings.setups = [...new Set([...S.settings.setups, ...data.settings.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean)])].slice(0, 50);
         if (data.settings.setupGroups && typeof data.settings.setupGroups === 'object') S.settings.setupGroups = { ...cleanSetupGroups(data.settings.setupGroups), ...S.settings.setupGroups };
@@ -3700,6 +3773,50 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         if (S.settings.checklist.some(c => c.text.toLowerCase() === txt.toLowerCase())) return toast('มีข้อนี้แล้ว');
         S.settings.checklist = [...S.settings.checklist, { id: uid(), text: txt, auto: ['rr', 'limit'].includes(auto) ? auto : '', rr }];
         saveSettings(); render(); toast('เพิ่มแล้ว ✓'); break;
+      }
+      case 'why-open': {
+        const tr = S.trades.find(x => x.id === id); if (!tr) { toast('ไม่พบออเดอร์'); break; }
+        const rules = S.settings.exitRules.map(r => r.text), w = tr.closeWhy;
+        if (w && w.plan && !rules.includes(w.t)) rules.push(w.t);
+        openModal(`<h2>🚪 ปิดเพราะอะไร?</h2>
+          <p class="muted small">${esc(tr.symbol)} ${tr.side.toUpperCase()} · ${fmtDate(tr.date)} ${tr.time || ''} · ${tr.pnl != null ? fmtMoney(tradeNet(tr), tr.currency, true) : ''}</p>
+          <div class="menu-list">
+            ${rules.map(r => `<button class="menu-btn ${w && w.plan && w.t === r ? 'sel' : ''}" data-act="why-set" data-id="${esc(tr.id)}" data-v="plan" data-t="${esc(r)}"><span>🚪</span><div><b>${esc(r)}</b>${w && w.plan && w.t === r ? '<small>เลือกอยู่</small>' : ''}</div></button>`).join('')}
+            <button class="menu-btn ${w && !w.plan ? 'sel' : ''}" data-act="why-set" data-id="${esc(tr.id)}" data-v="off"><span>⚠️</span><div><b>นอกแผน (ปิดตามอารมณ์)</b><small>ไม่ได้อยู่ในกติกา</small></div></button>
+            ${w ? `<button class="menu-btn" data-act="why-set" data-id="${esc(tr.id)}" data-v="clear"><span>↺</span><div><b>ล้างเหตุผล</b></div></button>` : ''}
+          </div>
+          ${rules.length ? '' : '<p class="muted small">ยังไม่มีกติกา — เพิ่มได้ที่ ตั้งค่า → 🚪 กติกาปิดก่อน TP</p>'}
+          <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ยกเลิก</button></div>`);
+        break;
+      }
+      case 'why-set': {
+        const tr = S.trades.find(x => x.id === id); if (!tr) { toast('ไม่พบออเดอร์'); closeModal(); break; }
+        const v = t.dataset.v;
+        const closeWhy = v === 'off' ? { plan: false, t: '' } : v === 'plan' ? { plan: true, t: t.dataset.t || '' } : null;
+        const rec = cleanTrade({ ...tr, result: 'manual', closeWhy, updatedAt: Date.now() });
+        if (!rec) { toast('ข้อมูลไม่ถูกต้อง'); break; }
+        const ok = await runBusy(null, '', async () => { await store.put('trades', rec); upsert(S.trades, rec); });
+        if (!ok) break;
+        closeModal();
+        const y = window.scrollY;
+        if ($('#tlist')) renderTradesBody(); else render();
+        window.scrollTo(0, y);
+        toast(closeWhy ? (closeWhy.plan ? 'บันทึก: ปิดตามแผน ✓' : 'บันทึก: ปิดนอกแผน') : 'ล้างเหตุผลแล้ว');
+        break;
+      }
+      case 'ex-add': {
+        const txt = $('#exText').value.trim().slice(0, 80);
+        if (!txt) return toast('พิมพ์กติกาก่อน');
+        if (S.settings.exitRules.length >= 20) return toast('เพิ่มได้สูงสุด 20 ข้อ');
+        if (S.settings.exitRules.some(c => c.text.toLowerCase() === txt.toLowerCase())) return toast('มีกติกานี้แล้ว');
+        S.settings.exitRules = [...S.settings.exitRules, { id: uid(), text: txt }];
+        saveSettings(); render(); toast('เพิ่มแล้ว ✓'); break;
+      }
+      case 'ex-del': S.settings.exitRules = S.settings.exitRules.filter(c => c.id !== id); saveSettings(); render(); break;
+      case 'ex-up': case 'ex-down': {
+        const L = S.settings.exitRules.slice(), i = L.findIndex(c => c.id === id), j = i + (t.dataset.act === 'ex-up' ? -1 : 1);
+        if (i < 0 || j < 0 || j >= L.length) break;
+        [L[i], L[j]] = [L[j], L[i]]; S.settings.exitRules = L; saveSettings(); render(); break;
       }
       case 'ck-del': S.settings.checklist = S.settings.checklist.filter(c => c.id !== id); saveSettings(); render(); break;
       case 'ck-up': case 'ck-down': {
@@ -3994,6 +4111,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       updateRR(); return;
     }
     if (e.target.id === 'ckOn') { ckEnabled = e.target.checked; updateRR(); return; }
+    if (e.target.id === 'whyOn') { $('#whyBox').classList.toggle('on', e.target.checked); $('#whyBody').classList.toggle('hidden', !e.target.checked); return; }
     const id = e.target.id;
     if (id === 'pq') { pnlQuery = e.target.value; pages.pnl = 1; renderPnlBody(); }
     else if (id === 'tq') { tradeQuery = e.target.value; pages.trades = 1; renderTradesBody(); }

@@ -1442,7 +1442,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.31</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.32</p>`;
   }
 
   // =====================================================================
@@ -2475,7 +2475,7 @@
 
 ## ออเดอร์ 🧪 ทดสอบ (ไม่ได้เทรดจริง — แผนที่ลองเข้า ห้ามนับรวมกับผลจริง)
 ${tradeStats(list)}
-${list.slice(0, 120).map(tradeLine).join('\n')}` : '');
+${list.length > 120 ? `(แสดง 120 ออเดอร์ล่าสุดจาก ${list.length})\n` : ''}${list.slice(-120).map(tradeLine).join('\n')}` : '');
   const pnlIn = (a, b) => S.pnl.filter(p => portPnl(p) && p.date >= a && p.date <= b).sort(byDateDesc).reverse();
   const addDays = (d, n) => { const [y, m, dd] = d.split('-').map(Number); return dstr(new Date(y, m - 1, dd + n)); };
 

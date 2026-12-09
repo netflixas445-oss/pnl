@@ -817,7 +817,7 @@
           ${statRow('Drawdown ตอนนี้', ddHtml(c.dd.now, c.dd.nowP, cur))}
           ${statRow('Max Drawdown', ddHtml(c.dd.max, c.dd.maxP, cur))}
         </div>
-        ${!risk && !tgt ? '<p class="muted small hint-line">ตั้ง "ขาดทุนสูงสุดต่อวัน" และ "เป้ากำไรรายเดือน" ได้ที่ <a href="#" data-tab="settings">ตั้งค่า</a></p>' : ''}
+        ${!risk && !tgt ? '<p class="muted small hint-line">ตั้ง "ขาดทุนสูงสุดต่อวัน" และ "เป้ากำไรรายเดือน" ได้ที่ <a href="#" data-act="go-set" data-k="riskSettings">ตั้งค่า</a></p>' : ''}
       </section>
 
       <section class="card">
@@ -1361,7 +1361,7 @@
     const L = S.settings.lossLimit, T = S.settings.target, pin = pinCfg();
     const curOpts = (sel, withPct) => `<option value="USD" ${sel === 'USD' ? 'selected' : ''}>$ USD</option>${withPct ? `<option value="PCT" ${sel === 'PCT' ? 'selected' : ''}>% ของพอร์ต</option>` : ''}`;
     $('#view').innerHTML = `
-      <section class="card">
+      <section class="card nofold">
         <h3>บัญชีผู้ใช้</h3>
         ${cloud
           ? `<p>☁️ โหมดคลาวด์ ซิงก์ข้อมูลทุกเครื่องอัตโนมัติ<br><small class="muted">${esc(store.user && store.user.email)}</small></p>
@@ -1369,7 +1369,7 @@
           : `<p>📱 โหมดเก็บในเครื่อง: ข้อมูลอยู่ในเบราว์เซอร์นี้เท่านั้น<br><small class="muted">ตั้งค่า Firebase ในไฟล์ js/config.js เพื่อซิงก์ระหว่างมือถือและคอม (ดู README.md)</small></p>`}
       </section>
 
-      <section class="card">
+      <section class="card" id="riskSettings">
         <h3>🛡️ คุมความเสี่ยง & เป้าหมาย</h3>
         <label class="lbl">ขาดทุนสูงสุดต่อวัน <small class="muted">(0 = ปิด)</small></label>
         <div class="inline"><input id="lossVal" type="number" inputmode="decimal" step="any" min="0" value="${L.value || ''}" placeholder="0"><select id="lossUnit">${curOpts(L.unit, true)}</select></div>
@@ -1378,7 +1378,7 @@
         <div class="actions left"><button class="btn primary" data-act="save-risk">บันทึก</button></div>
       </section>
 
-      <section class="card">
+      <section class="card" id="aiSettings">
         <h3>🤖 AI โค้ช (Claude API)</h3>
         <p class="muted small">API Key เก็บไว้<b>ในเครื่องนี้เท่านั้น</b> ไม่ขึ้น GitHub และไม่ซิงก์ไป Firebase (มือถือกับคอมต้องใส่แยกกัน)
           · แนะนำตั้งวงเงินใช้จ่ายต่อเดือนใน <a href="https://console.anthropic.com" target="_blank" rel="noopener noreferrer">Anthropic Console</a></p>
@@ -1465,7 +1465,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.34</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.35</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -1476,10 +1476,16 @@
     return setOpen;
   };
   const foldSave = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify([...foldOpen()].slice(0, 30))); } catch { /* เต็ม/ปิดไว้ → จำแค่รอบนี้ */ } };
+  function goSettings(key) {
+    foldOpen().add(key); foldSave();
+    if (modalOpen()) closeModal();
+    tab = 'settings'; render();
+    setTimeout(() => { const s = document.getElementById(key); if (s) s.scrollIntoView({ block: 'start' }); }, 50);
+  }
   function foldSettings() {
     const open = foldOpen();
-    $$('#view > section.card').forEach((sec, i) => {
-      if (i === 0) return; // บัญชีผู้ใช้ — แสดงเต็มเสมอ
+    $$('#view > section.card').forEach(sec => {
+      if (sec.classList.contains('nofold')) return; // บัญชีผู้ใช้ — แสดงเต็มเสมอ
       const h = sec.firstElementChild;
       if (!h || h.tagName !== 'H3') return;
       const key = sec.id || h.textContent.trim().slice(0, 40);
@@ -1492,6 +1498,7 @@
       sec.dataset.fold = key;
       h.dataset.act = 'fold';
       h.setAttribute('role', 'button');
+      h.tabIndex = 0; // ใช้คีย์บอร์ด (Enter/Space) บนคอมได้
       h.setAttribute('aria-expanded', open.has(key) ? 'true' : 'false');
     });
   }
@@ -2682,7 +2689,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   async function runAi({ kind, title, content, effort, meta }, cont = null) {
     if (aiRunning) return toast('AI กำลังทำงานอยู่ รอสักครู่');
     const cfg = aiCfg();
-    if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); closeModal(); tab = 'settings'; render(); return; }
+    if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); goSettings('aiSettings'); return; }
     const prior = cont ? cont.rep.text.replace(CONT_NOTE, '').trimEnd() : '';
     openModal(`
       <h2>🤖 ${esc(title)}</h2>
@@ -2835,7 +2842,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     $('#view').innerHTML = `
       <section class="card ai-card">
         <div class="card-h"><h3>🤖 AI โค้ช</h3><small class="muted">${cfg.key ? esc(AI_MODELS[cfg.model].short) : 'ยังไม่ได้ใส่ API Key'}</small></div>
-        ${cfg.key ? '' : '<div class="alert warn small">ยังไม่ได้ใส่ Claude API Key — <a href="#" data-tab="settings">ไปที่ตั้งค่า</a> (เก็บไว้ในเครื่องนี้เท่านั้น)</div>'}
+        ${cfg.key ? '' : '<div class="alert warn small">ยังไม่ได้ใส่ Claude API Key — <a href="#" data-act="go-set" data-k="aiSettings">ไปที่ตั้งค่า</a> (เก็บไว้ในเครื่องนี้เท่านั้น)</div>'}
         <div class="ai-btns two">
           <button class="btn primary" data-act="ai-day" data-date="${today()}">📝 สรุปวันนี้</button>
           <button class="btn" data-act="ai-range-open">📊 รีวิวช่วงเวลา</button>
@@ -3261,7 +3268,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
   async function aiNews(day = '') {
     if (newsRunning || aiRunning) return toast('AI กำลังทำงานอยู่ รอสักครู่');
     const cfg = aiCfg();
-    if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); tab = 'settings'; render(); return; }
+    if (!cfg.key) { toast('ยังไม่ได้ใส่ API Key — ไปที่ ตั้งค่า → 🤖 AI โค้ช', 4000); goSettings('aiSettings'); return; }
     const mon = newsWeek;
     if (day && (!DATE_RE.test(day) || mondayOf(day) !== mon)) day = '';
     openModal(`
@@ -3940,7 +3947,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         if (on) foldOpen().add(key); else foldOpen().delete(key);
         foldSave(); break;
       }
-      case 'na-settings': foldOpen().add('naSettings'); foldSave(); tab = 'settings'; render(); setTimeout(() => { const s = $('#naSettings'); if (s) s.scrollIntoView({ block: 'start' }); }, 50); break;
+      case 'na-settings': goSettings('naSettings'); break;
+      case 'go-set': if (/^[a-zA-Z]+$/.test(t.dataset.k || '')) goSettings(t.dataset.k); break;
       case 'na-lead': {
         const m = +t.dataset.m, l = P.nAlert.leads;
         P.nAlert.leads = l.includes(m) ? l.filter(x => x !== m) : parseLeads([...l, m].join(','));
@@ -4136,6 +4144,10 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     else if (f.id === 'tradeForm') submitTrade(f);
     else if (f.id === 'cashForm') submitCash(f);
     else if (f.id === 'accForm') submitAcc(f);
+  });
+
+  document.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset && e.target.dataset.act === 'fold') { e.preventDefault(); e.target.click(); }
   });
 
   document.addEventListener('input', e => {

@@ -984,7 +984,12 @@
   const pages = { pnl: 1, trades: 1, cash: 1, ai: 1 };
   const resetPages = () => { pages.pnl = 1; pages.trades = 1; pages.cash = 1; };
   // เรียงใหม่สุดก่อน (วันที่ล่าสุดอยู่บน) และในวันเดียวกันเรียงตามเวลา
-  const byDateDesc = (a, b) => (a.date === b.date ? byTime(a, b) : a.date < b.date ? 1 : -1);
+  // v2.31: ล่าสุดอยู่บนสุด — วันใหม่ก่อน และในวันเดียวกันเวลาล่าสุดก่อน (รายการที่ไม่ใส่เวลาอยู่ท้ายวัน)
+  const byTimeDesc = (a, b) => {
+    if (!a.time !== !b.time) return a.time ? -1 : 1;
+    return (b.time || '').localeCompare(a.time || '') || (b.createdAt || 0) - (a.createdAt || 0);
+  };
+  const byDateDesc = (a, b) => (a.date === b.date ? byTimeDesc(a, b) : a.date < b.date ? 1 : -1);
   function paginate(list, key) {
     const n = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
     const p = Math.min(Math.max(1, pages[key]), n);
@@ -1226,7 +1231,7 @@
   }
 
   // ---------- แกลเลอรี / ทบทวนรูป ----------
-  const galleryTrades = list => list.filter(t => t.imageIds.length).sort((a, b) => (a.date === b.date ? byTime(a, b) : a.date < b.date ? 1 : -1));
+  const galleryTrades = list => list.filter(t => t.imageIds.length).sort(byDateDesc);
   function galleryHtml(pg) {
     if (!pg.total) return '<div class="empty">ไม่มีออเดอร์ที่แนบรูปในตัวกรองนี้</div>';
     return pagerHtml(pg, 'trades') + `<div class="gallery">${pg.items.map((t, i) => {
@@ -1437,7 +1442,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.30</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.31</p>`;
   }
 
   // =====================================================================

@@ -1465,7 +1465,35 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.33</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.34</p>`;
+    foldSettings();
+  }
+  // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
+  const FOLD_KEY = 'ma3-set-open';
+  let setOpen = null;
+  const foldOpen = () => {
+    if (!setOpen) { try { const a = JSON.parse(localStorage.getItem(FOLD_KEY) || '[]'); setOpen = new Set(Array.isArray(a) ? a.filter(x => typeof x === 'string') : []); } catch { setOpen = new Set(); } }
+    return setOpen;
+  };
+  const foldSave = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify([...foldOpen()].slice(0, 30))); } catch { /* เต็ม/ปิดไว้ → จำแค่รอบนี้ */ } };
+  function foldSettings() {
+    const open = foldOpen();
+    $$('#view > section.card').forEach((sec, i) => {
+      if (i === 0) return; // บัญชีผู้ใช้ — แสดงเต็มเสมอ
+      const h = sec.firstElementChild;
+      if (!h || h.tagName !== 'H3') return;
+      const key = sec.id || h.textContent.trim().slice(0, 40);
+      const body = document.createElement('div');
+      body.className = 'fold-body';
+      while (h.nextSibling) body.appendChild(h.nextSibling);
+      sec.appendChild(body);
+      sec.classList.add('fold');
+      sec.classList.toggle('open', open.has(key));
+      sec.dataset.fold = key;
+      h.dataset.act = 'fold';
+      h.setAttribute('role', 'button');
+      h.setAttribute('aria-expanded', open.has(key) ? 'true' : 'false');
+    });
   }
 
   // =====================================================================
@@ -3905,7 +3933,14 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         setTimeout(() => { const c = document.getElementById(`nc-${d}-${t.dataset.t || 'x'}`); if (c) c.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 700);
         break;
       }
-      case 'na-settings': tab = 'settings'; render(); setTimeout(() => { const s = $('#naSettings'); if (s) s.scrollIntoView({ block: 'start' }); }, 50); break;
+      case 'fold': {
+        const sec = t.closest('section.fold'); if (!sec) break;
+        const key = sec.dataset.fold, on = !sec.classList.contains('open');
+        sec.classList.toggle('open', on); t.setAttribute('aria-expanded', on ? 'true' : 'false');
+        if (on) foldOpen().add(key); else foldOpen().delete(key);
+        foldSave(); break;
+      }
+      case 'na-settings': foldOpen().add('naSettings'); foldSave(); tab = 'settings'; render(); setTimeout(() => { const s = $('#naSettings'); if (s) s.scrollIntoView({ block: 'start' }); }, 50); break;
       case 'na-lead': {
         const m = +t.dataset.m, l = P.nAlert.leads;
         P.nAlert.leads = l.includes(m) ? l.filter(x => x !== m) : parseLeads([...l, m].join(','));

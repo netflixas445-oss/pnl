@@ -534,3 +534,11 @@ body.has-na .topbar { top: 64px; }
 .why-box { margin-top: 8px; }
 .why-box .ck-item.off span { color: #fca5a5; }
 .menu-btn.sel { border-color: var(--accent); }
+
+/* v2.34: หน้าตั้งค่าแบบย่อ — แตะหัวข้อเพื่อขยาย */
+.card.fold > h3 { display: flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+.card.fold > h3::after { content: '▾'; margin-left: auto; color: var(--muted); font-size: 14px; transition: transform .15s; }
+.card.fold:not(.open) > h3::after { transform: rotate(-90deg); }
+.card.fold:not(.open) { padding-top: 12px; padding-bottom: 12px; margin-bottom: 8px; }
+.card.fold:not(.open) > .fold-body { display: none; }
+.card.fold.open > .fold-body { margin-top: 10px; }

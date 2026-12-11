@@ -722,6 +722,7 @@
     if (P.account !== 'all' && !S.accounts.some(a => a.id === P.account)) { P.account = 'all'; savePrefs(); }
     charts.forEach(c => c.destroy()); charts = [];
     tradeCharts.forEach(c => c.destroy()); tradeCharts = [];
+    if (render.last !== tab) { anaOpen = false; render.last = tab; } // เปลี่ยนหน้า (ทุกทาง) → กล่องวิเคราะห์กลับไปปิด
     renderHeader();
     $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     $('#fab').classList.toggle('hidden', tab === 'settings' || tab === 'ai' || tab === 'news');
@@ -1465,7 +1466,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.36</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.37</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -3766,7 +3767,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.tab) {
       if (modalOpen()) closeModal();
-      if (tab !== t.dataset.tab) { tab = t.dataset.tab; anaOpen = false; render(); }
+      if (tab !== t.dataset.tab) { tab = t.dataset.tab; render(); }
       window.scrollTo(0, 0); return;
     }
     const id = t.dataset.id;

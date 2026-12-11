@@ -1228,7 +1228,7 @@
           ${statRow('กำไรรวม', `<span class="${cls(tot)}">${fmtMoney(tot, undefined, true)}</span>`)}
           ${statRow('R เฉลี่ย', rs.length ? `<span class="${cls(sum(rs))}">${fmtR(sum(rs) / rs.length)}</span>` : '-')}
         </div>
-        ${list.length ? `<details class="analysis" ${list.length >= 3 && tradeView === 'list' ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
+        ${list.length ? `<details class="analysis" ${anaOpen ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
           <p class="muted small stat-note">เฉลี่ย = กำไรเฉลี่ยต่อออเดอร์ที่มีผลกำไร/ขาดทุน (ตัวบอกว่าทำเงินจริงไหม) · PF = กำไรรวม ÷ ขาดทุนรวม (มากกว่า 1 = ได้กำไร) · แถวจาง = น้อยกว่า ${FEW_N} ออเดอร์ ยังสรุปไม่ได้</p>
           ${setupTables(list)}
           ${ckTables(list)}
@@ -1465,7 +1465,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.35</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.36</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -1482,6 +1482,10 @@
     tab = 'settings'; render();
     setTimeout(() => { const s = document.getElementById(key); if (s) s.scrollIntoView({ block: 'start' }); }, 50);
   }
+  // v2.36: กล่อง "📊 วิเคราะห์" ในหน้าออเดอร์ ปิดไว้เสมอเมื่อเข้าหน้า — เปิดเมื่อผู้ใช้กดเอง
+  // (เปิดค้างไว้ระหว่างอยู่ในหน้าออเดอร์ แม้กรองหรือซิงก์แล้ววาดใหม่ · ออกจากแท็บแล้วกลับมา = ปิด)
+  let anaOpen = false;
+  document.addEventListener('toggle', e => { if (e.target.classList && e.target.classList.contains('analysis')) anaOpen = e.target.open; }, true);
   function foldSettings() {
     const open = foldOpen();
     $$('#view > section.card').forEach(sec => {
@@ -3762,7 +3766,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.tab) {
       if (modalOpen()) closeModal();
-      if (tab !== t.dataset.tab) { tab = t.dataset.tab; render(); }
+      if (tab !== t.dataset.tab) { tab = t.dataset.tab; anaOpen = false; render(); }
       window.scrollTo(0, 0); return;
     }
     const id = t.dataset.id;

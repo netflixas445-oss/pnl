@@ -515,6 +515,56 @@
     if (dialogOpen()) return;
     if (await confirmBox('ปิดฟอร์มนี้โดยไม่บันทึก? ข้อมูลที่กรอกไว้จะหายไป', 'ปิดฟอร์ม')) closeModal();
   }
+  // v2.40: 📈 กราฟ (TradingView widget ฟรี) — แสดงเต็มจอทับทุกหน้า (ฟอร์มที่กรอกอยู่ไม่หาย)
+  // โหลดเฉพาะตอนกดเปิด · ปิดแล้วลบทิ้งทันที (ไม่ทำงานค้างเบื้องหลัง) · จำ TF ล่าสุดไว้ในเครื่องนี้
+  const CHART_KEY = 'ma3-chart';
+  const CHART_SYM = 'OANDA:XAUUSD';
+  const CHART_TF = [['1', '1m'], ['5', '5m'], ['15', '15m'], ['60', '1h'], ['240', '4h'], ['D', 'D']];
+  const chartTf = () => { try { const c = JSON.parse(localStorage.getItem(CHART_KEY)) || {}; return CHART_TF.some(x => x[0] === c.tf) ? c.tf : '15'; } catch { return '15'; } };
+  const chartOpen = () => !$('#chartView').classList.contains('hidden');
+  function openChart() {
+    if (chartOpen()) return;
+    const v = $('#chartView');
+    v.innerHTML = `<div class="cv-top">
+        <b class="cv-title">📈 XAUUSD</b>
+        <div class="cv-tf">${CHART_TF.map(([k, l]) => `<button type="button" class="chip" data-act="chart-tf" data-tf="${k}">${l}</button>`).join('')}</div>
+        <span class="grow"></span>
+        <a class="btn small cv-tv" href="https://www.tradingview.com/chart/?symbol=${encodeURIComponent(CHART_SYM)}" target="_blank" rel="noopener noreferrer" title="เปิดใน TradingView (ล็อกอินแล้วอินดิเคเตอร์ของคุณมาครบ)">TradingView ↗</a>
+        <button type="button" class="rv-x" data-act="chart-close" aria-label="ปิดกราฟ">✕</button>
+      </div>
+      <div class="cv-body" id="cvBody"></div>
+      <div class="cv-note muted small">ราคาจาก OANDA (อาจต่างจาก Exness เล็กน้อย) · กราฟนี้ล็อกอินไม่ได้ — อินดิเคเตอร์ส่วนตัวกด "TradingView ↗"</div>`;
+    v.classList.remove('hidden');
+    history.pushState({ modal: 1, chart: 1 }, '');
+    mountChart();
+  }
+  function mountChart() {
+    const b = $('#cvBody'); if (!b) return;
+    const tf = chartTf();
+    $$('#chartView [data-act="chart-tf"]').forEach(x => x.classList.toggle('on', x.dataset.tf === tf));
+    b.innerHTML = '<div class="cv-loading muted">กำลังโหลดกราฟ...</div>';
+    const c = document.createElement('div'); c.className = 'tradingview-widget-container'; c.style.height = '100%';
+    const inner = document.createElement('div'); inner.className = 'tradingview-widget-container__widget'; inner.style.height = '100%';
+    const s = document.createElement('script');
+    s.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js'; s.async = true;
+    // สคริปต์ของ TradingView อ่านการตั้งค่าจากเนื้อหาของแท็ก script ตัวเอง
+    s.textContent = JSON.stringify({
+      autosize: true, symbol: CHART_SYM, interval: tf, timezone: 'Asia/Bangkok', theme: 'dark', style: '1', locale: 'th_TH',
+      allow_symbol_change: true, withdateranges: true, hide_side_toolbar: false, details: false, calendar: false, save_image: true,
+      backgroundColor: '#0b1220', support_host: 'https://www.tradingview.com',
+    });
+    s.onerror = () => { const x = $('#cvBody'); if (x) x.innerHTML = '<div class="empty">โหลดกราฟไม่ได้ (ตรวจสอบอินเทอร์เน็ต)</div>'; };
+    c.appendChild(inner); c.appendChild(s);
+    b.appendChild(c);
+    setTimeout(() => { const l = $('#cvBody .cv-loading'); if (l) l.remove(); }, 1500);
+  }
+  function closeChart(fromPop = false) {
+    if (!chartOpen()) return;
+    const v = $('#chartView');
+    v.classList.add('hidden'); v.innerHTML = ''; // ลบ iframe ทิ้ง → หยุดโหลดราคา/ใช้เน็ต
+    if (!fromPop && history.state && history.state.chart) goBack();
+  }
+
   function showImage(src) {
     $('#viewer img').src = src; $('#viewer').classList.remove('hidden');
     history.pushState({ modal: 1, viewer: 1 }, '');
@@ -560,6 +610,7 @@
 
   window.addEventListener('popstate', () => {
     if (skipPop) { skipPop--; return; }
+    if (chartOpen()) { closeChart(true); return; }
     if (viewerOpen()) { hideViewer(true); return; }
     if (review) { closeReview('none'); return; }
     if (dialogOpen()) {
@@ -1467,7 +1518,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.39</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.40</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -1525,6 +1576,7 @@
       <button type="submit" class="btn primary">บันทึก</button></div>`;
   const imgSection = () => `<div class="img-sec">
       <div class="img-head"><span>รูปจาก TradingView</span>
+        <button type="button" class="btn small" data-act="chart-open">📈 ดูกราฟ</button>
         <label class="btn small">+ เพิ่มรูป<input type="file" id="imgInput" accept="image/*" multiple hidden></label></div>
       <div class="muted small">บนคอม: แคปหน้าจอแล้วกด Ctrl+V วางได้เลย</div>
       <div class="thumbs" id="thumbs"></div>
@@ -4120,6 +4172,9 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
 
       // --- delete ---
       case 'del-pnl': deleteRecord(t, 'pnl', 'pnlForm', 'ลบรายการนี้และรูปที่แนบ?'); break;
+      case 'chart-open': openChart(); break;
+      case 'chart-close': closeChart(); break;
+      case 'chart-tf': if (CHART_TF.some(x => x[0] === t.dataset.tf)) { try { localStorage.setItem(CHART_KEY, JSON.stringify({ tf: t.dataset.tf })); } catch { /* จำไม่ได้ก็ไม่เป็นไร */ } mountChart(); } break;
       case 'merge-open': openMerge(id); break;
       case 'merge-pick': pickMerge(t, id, t.dataset.x); break;
       case 'merge-auto': runAutoMerge(t); break;
@@ -4351,7 +4406,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       return;
     }
     if (e.key !== 'Escape') return;
-    if (viewerOpen()) hideViewer();
+    if (chartOpen()) closeChart();
+    else if (viewerOpen()) hideViewer();
     else if (dialogOpen()) closeDialog(false);
     else if (modalOpen()) { if (isFormModal()) askCloseForm(); else closeModal(); }
   });

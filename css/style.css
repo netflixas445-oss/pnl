@@ -566,3 +566,11 @@ html.chart-on, html.chart-on body { overscroll-behavior: none; } /* ปิด pu
 .cv-body { flex: 1; min-height: 0; position: relative; }
 .cv-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .cv-note { padding: 4px 10px calc(env(safe-area-inset-bottom) + 6px); text-align: center; }
+
+/* v2.43: ไล่ติด Setup · รีวิวสัปดาห์ */
+.tag-cta { margin-top: 10px; }
+.tag-trade { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+.tag-trade .tthumb { width: 110px; min-height: 80px; cursor: zoom-in; }
+.tag-trade .grow { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.wk-notes { margin: 10px 0 4px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.wk-notes .btn { margin-left: 6px; }

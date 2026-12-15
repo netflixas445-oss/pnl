@@ -762,7 +762,175 @@
     if (n < 5) return false;
     const now = Date.now();
     if (S.settings.backupSnooze > now) return false;
-    return !S.settings.lastBackup || now - S.settings.lastBackup > 30 * DAY_MS;
+    return !S.settings.lastBackup || now - S.settings.lastBackup > 7 * DAY_MS; // v2.43: เตือนทุก 7 วัน (เดิม 30)
+  }
+
+  // =====================================================================
+  //  v2.43: ⑤ เตือนก่อนเข้าออเดอร์ (แพ้ติดกัน / ใกล้ลิมิตวันนี้)
+  // =====================================================================
+  function dayGuard() {
+    const d = today();
+    const list = S.trades.filter(t => inAcc(t) && t.date === d).sort(byTime);
+    let streak = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const o = tradeOutcome(list[i]);
+      if (o == null) continue; // ยังไม่มีผล (ถืออยู่) → ข้าม
+      if (o === -1) streak++; else break;
+    }
+    const c = compute();
+    const dayPnl = Math.min(c.today, sum(list.map(tradeVal))); // ยอดรายวัน หรือรวมออเดอร์วันนี้ — เอาที่ขาดทุนมากกว่า
+    const L = S.settings.lossLimit;
+    const limit = L.value > 0 ? (L.unit === 'PCT' ? ((c.balance - c.today) * L.value) / 100 : L.value) : 0;
+    const loss = -Math.min(0, dayPnl);
+    const ratio = limit > 0 ? loss / limit : 0;
+    if (streak < 2 && ratio < 0.8) return null;
+    return { streak, loss, limit, ratio, stop: ratio >= 1 || streak >= 3 };
+  }
+  const guardMsg = g => [
+    g.streak >= 2 ? `แพ้ติดกัน ${g.streak} ไม้วันนี้` : '',
+    g.limit > 0 && g.ratio >= 0.8 ? `ขาดทุนวันนี้ ${fmtMoney(-g.loss)} = ${fmtPct(g.ratio * 100)} ของลิมิต ${fmtMoney(g.limit)}` : '',
+  ].filter(Boolean).join(' · ');
+
+  // =====================================================================
+  //  v2.43: ② รีวิวประจำสัปดาห์ (ไม่ใช้ AI · คำนวณจากข้อมูลในเครื่อง)
+  // =====================================================================
+  function weekStats(mon) {
+    const sun = addDays(mon, 6);
+    const tr = S.trades.filter(t => inAcc(t) && t.kind === 'real' && t.date >= mon && t.date <= sun);
+    const out = tr.map(tradeOutcome), w = out.filter(o => o === 1).length, l = out.filter(o => o === -1).length;
+    const rs = tr.map(tradeR).filter(r => r != null);
+    const days = S.pnl.filter(p => portPnl(p) && p.date >= mon && p.date <= sun);
+    return { mon, sun, tr, n: tr.length, pnl: sum(days.map(val)), hasPnl: days.length > 0,
+      wr: w + l ? (w / (w + l)) * 100 : null, r: rs.length ? sum(rs) / rs.length : null };
+  }
+  function weekReviewHtml() {
+    const thisMon = mondayOf(today());
+    let cur = weekStats(thisMon), label = 'สัปดาห์นี้';
+    if (!cur.n && !cur.hasPnl) { cur = weekStats(addDays(thisMon, -7)); label = 'สัปดาห์ที่แล้ว'; } // ต้นสัปดาห์ยังไม่มีข้อมูล → โชว์สัปดาห์ก่อน
+    if (!cur.n && !cur.hasPnl) return '';
+    const prev = weekStats(addDays(cur.mon, -7));
+    const row = (name, a, b, fmt, better = true) => {
+      const arrow = a == null || b == null || Math.abs(b - a) < 1e-9 ? ''
+        : better === null ? `<span class="muted">${b > a ? '▲' : '▼'}</span>` : `<span class="${(b > a) === better ? 'pos' : 'neg'}">${b > a ? '▲' : '▼'}</span>`;
+      return `<tr><td>${name}</td><td>${a == null ? '-' : fmt(a)}</td><td>${b == null ? '-' : fmt(b)} ${arrow}</td></tr>`;
+    };
+    const money = v => `<span class="${cls(v)}">${fmtMoney(v, 'USD', true)}</span>`;
+    // ข้อสังเกต
+    const notes = [];
+    const bySetup = {};
+    cur.tr.forEach(t => t.setups.forEach(s => { const g = bySetup[s] || (bySetup[s] = { n: 0, v: 0 }); g.n++; g.v += tradeVal(t); }));
+    const ss = Object.entries(bySetup).sort((a, b) => b[1].v - a[1].v);
+    if (ss.length && ss[0][1].v > 0) notes.push(`🏆 Setup ดีสุด: <b>${esc(ss[0][0])}</b> ${money(ss[0][1].v)} <small class="muted">(${ss[0][1].n} ไม้)</small>`);
+    const worst = ss[ss.length - 1];
+    if (worst && worst[1].v < 0) notes.push(`📉 Setup แย่สุด: <b>${esc(worst[0])}</b> ${money(worst[1].v)} <small class="muted">(${worst[1].n} ไม้)</small>`);
+    const off = cur.tr.filter(t => t.closeWhy && !t.closeWhy.plan);
+    if (off.length) notes.push(`⚠️ ปิดนอกแผน <b>${off.length}</b> ครั้ง รวม ${money(sum(off.map(tradeVal)))}`);
+    const bySess = {};
+    cur.tr.forEach(t => { const k = sessionOf(t.time); if (!k) return; const g = bySess[k] || (bySess[k] = { n: 0, v: 0 }); g.n++; g.v += tradeVal(t); });
+    const sw = Object.entries(bySess).sort((a, b) => a[1].v - b[1].v)[0];
+    if (sw && sw[1].v < 0) notes.push(`⏰ เสียมากสุดช่วง <b>${SESS_LABEL[sw[0]]}</b> ${money(sw[1].v)} <small class="muted">(${sw[1].n} ไม้)</small>`);
+    const untag = cur.tr.filter(t => !t.setups.length).length;
+    if (untag) notes.push(`🏷️ ยังไม่ติด Setup ${untag} ออเดอร์ <button class="btn small" data-act="tag-start" data-mon="${cur.mon}">ติดเลย</button>`);
+    return `<section class="card">
+      <h3>📅 รีวิว${label} <small>(${fmtShort(cur.mon)} – ${fmtShort(cur.sun)})</small></h3>
+      <table class="tbl cmp"><thead><tr><th></th><th>สัปดาห์ก่อน</th><th>${label}</th></tr></thead><tbody>
+        ${row('กำไร/ขาดทุน', prev.hasPnl ? prev.pnl : null, cur.hasPnl ? cur.pnl : null, money)}
+        ${row('ออเดอร์', prev.n, cur.n, v => v, null)}
+        ${row('Win rate', prev.wr, cur.wr, fmtPct)}
+        ${row('R เฉลี่ย', prev.r, cur.r, v => `<span class="${cls(v)}">${fmtR(v)}</span>`)}
+      </tbody></table>
+      ${notes.length ? `<ul class="wk-notes">${notes.map(x => `<li>${x}</li>`).join('')}</ul>` : ''}
+      <p class="muted small">ออเดอร์นับเฉพาะ ✅ จริง · กำไร/ขาดทุนจากยอดรายวัน</p>
+    </section>`;
+  }
+
+  // =====================================================================
+  //  v2.43: ④ "ทิ้งไว้บนโต๊ะ" — ออเดอร์ปิดเองที่ตั้ง TP ไว้ ถ้าถือถึง TP จะได้เพิ่มเท่าไหร่ (สมมติ)
+  // =====================================================================
+  function leftTable(man) {
+    const rows = man.filter(t => plannedRR(t) != null && tradeR(t) != null);
+    if (!rows.length) return '';
+    const usdLeft = t => {
+      const c = contractOf(t.symbol);
+      if (!c || t.lot == null || t.pnl == null || !isUSD(t)) return null;
+      return t.lot * Math.abs(t.tp - t.entry) * c.size / (c.q === 'BASE' ? t.entry : 1) - t.pnl;
+    };
+    const groups = [['✓ ตามแผน', t => t.closeWhy && t.closeWhy.plan], [WHY_OFF, t => t.closeWhy && !t.closeWhy.plan], [WHY_NONE, t => !t.closeWhy]];
+    const body = groups.map(([k, f]) => {
+      const g = rows.filter(f); if (!g.length) return '';
+      const avg = a => sum(a) / a.length;
+      const real = avg(g.map(tradeR)), plan = avg(g.map(plannedRR)), us = g.map(usdLeft).filter(v => v != null);
+      return `<tr class="${g.length < FEW_N ? 'few' : ''}"><td>${esc(k)}</td><td>${g.length}</td><td class="${cls(real)}">${fmtR(real)}</td><td>${fmtR(plan)}</td>
+        <td class="${cls(plan - real) === 'pos' ? 'neg' : ''}">${fmtR(plan - real)}</td><td>${us.length ? fmtMoney(sum(us), 'USD') : '-'}</td></tr>`;
+    }).join('');
+    return `<div class="tbl-scroll"><table class="tbl stat"><thead><tr><th>💸 ถ้าถือถึง TP</th><th>ออเดอร์</th><th>R จริง</th><th>R ถึง TP</th><th>ทิ้งไว้/ไม้</th><th>ทิ้งไว้รวม</th></tr></thead><tbody>${body}</tbody></table></div>
+      <p class="muted small stat-note">⚠️ สมมติว่าราคาไปถึง TP ทุกไม้ — ระบบไม่รู้ว่าราคาไปถึงจริงไหม ใช้ดูภาพรวมว่าปิดเร็วไปแค่ไหน (เฉพาะออเดอร์ที่มีจุดเข้า/SL/TP/ราคาปิด)</p>`;
+  }
+
+  // =====================================================================
+  //  v2.43: ① ไล่ติด Setup ย้อนหลังทีละออเดอร์
+  // =====================================================================
+  let tagQ = null;
+  function startTag(list) {
+    list = list.filter(t => !t.setups.length).sort(byDateDesc);
+    if (!list.length) return toast('ไม่มีออเดอร์ที่ยังไม่ติด Setup');
+    tagQ = { ids: list.map(t => t.id), i: 0, done: 0 };
+    drawTag();
+  }
+  function endTag() {
+    const n = tagQ ? tagQ.done : 0;
+    tagQ = null; closeModal(); render();
+    toast(n ? `ติด Setup แล้ว ${n} ออเดอร์ ✓` : 'ปิดโหมดไล่ติด Setup');
+  }
+  function drawTag() {
+    if (!tagQ) return;
+    let t = null;
+    while (tagQ.i < tagQ.ids.length) {
+      t = S.trades.find(x => x.id === tagQ.ids[tagQ.i]);
+      if (t && !t.setups.length) break; // ข้ามตัวที่ถูกลบ/ติดแล้ว (เช่น ซิงก์จากอีกเครื่อง)
+      tagQ.i++; t = null;
+    }
+    if (!t) return endTag();
+    const r = tradeR(t), left = tagQ.ids.length - tagQ.i;
+    openModal(`<h2>🏷️ ไล่ติด Setup <small class="muted">เหลือ ${left} · ติดแล้ว ${tagQ.done}</small></h2>
+      <div class="tag-trade">
+        ${t.imageIds.length ? `<div class="tthumb" data-img="${esc(t.imageIds[0])}" data-act="tag-img" title="ดูรูปเต็ม">${t.imageIds.length > 1 ? `<span>+${t.imageIds.length - 1}</span>` : ''}</div>` : ''}
+        <div class="grow">
+          <div><b>${esc(t.symbol)}</b> <span class="side ${t.side}">${t.side.toUpperCase()}</span> ${t.kind === 'test' ? '<span class="kind-test">🧪</span>' : ''}
+            ${t.result ? `<span class="res ${t.result}">${RESULT_LABEL[t.result]}</span>` : ''}
+            ${t.pnl != null ? `<b class="${cls(tradeNet(t))}">${fmtMoney(tradeNet(t), t.currency, true)}</b>` : ''}</div>
+          <div class="muted small">${fmtDate(t.date)} ${t.time ? '🕐 ' + t.time : ''}${t.closeTime ? ` → ${t.closeDate && t.closeDate !== t.date ? fmtShort(t.closeDate) + ' ' : ''}${t.closeTime}` : ''}
+            ${r != null ? ` · <span class="${cls(r)}">${fmtR(r)}</span>` : ''}${t.lot != null ? ` · lot ${fmtNum(t.lot, 2)}` : ''}${t.entry != null ? ` · เข้า ${fmtNum(t.entry)}` : ''}</div>
+          ${t.note ? `<div class="small item-note clamp">${esc(t.note)}</div>` : ''}
+        </div>
+      </div>
+      ${S.settings.setupFavs.length ? `<div class="chips sg-fav">${S.settings.setupFavs.map((f, i) => `<button type="button" class="chip fav" data-act="fav-apply" data-i="${i}">⭐ ${SIDE_ICON[f.side] || ''}${esc(f.name)}</button>`).join('')}</div>` : ''}
+      <div id="setupChips" class="setup-groups">${groupSetups(S.settings.setups).map(([g, a]) => `<div class="sg">
+        <div class="sg-h">${SG_LABEL[g]} <small class="muted">${sgSingle(g) ? '(เลือก 1)' : '(เลือกได้หลายอัน)'}</small></div>
+        <div class="chips select">${a.map(s => `<button type="button" class="chip" data-act="tog-chip" data-g="${g}" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>`).join('')}</div>
+      <p class="muted small">📈 กราฟ: เลื่อนไปวันที่ ${fmtShort(t.date)} ${t.time || ''} เพื่อดูจังหวะเข้า (กราฟไม่กระโดดไปเอง)</p>
+      <div class="actions">
+        <button type="button" class="btn" data-act="chart-open">📈 กราฟ</button>
+        <button type="button" class="btn" data-act="tag-end">ปิด</button>
+        <span class="grow"></span>
+        <button type="button" class="btn" data-act="tag-skip">ข้าม</button>
+        <button type="button" class="btn primary" data-act="tag-save">บันทึก & ถัดไป</button>
+      </div>`);
+    loadThumbs($('#sheet'));
+  }
+  async function saveTag() {
+    if (!tagQ) return;
+    const t = S.trades.find(x => x.id === tagQ.ids[tagQ.i]);
+    if (!t) { tagQ.i++; return drawTag(); }
+    const sel = sortSetups($$('#setupChips .chip.on').map(b => b.dataset.v));
+    if (!sel.length) return toast('เลือก Setup อย่างน้อย 1 อัน หรือกด "ข้าม"');
+    const rec = cleanTrade({ ...t, setups: sel, updatedAt: Date.now() });
+    if (!rec) return toast('ข้อมูลไม่ถูกต้อง');
+    const ok = await runBusy(null, '', async () => { await store.put('trades', rec); upsert(S.trades, rec); });
+    if (!ok || !tagQ) return;
+    tagQ.done++; tagQ.i++;
+    scheduleRender(); // หน้าข้างหลังอัปเดตตาม
+    drawTag();
   }
 
   // =====================================================================
@@ -872,6 +1040,8 @@
         </div>
         ${!risk && !tgt ? '<p class="muted small hint-line">ตั้ง "ขาดทุนสูงสุดต่อวัน" และ "เป้ากำไรรายเดือน" ได้ที่ <a href="#" data-act="go-set" data-k="riskSettings">ตั้งค่า</a></p>' : ''}
       </section>
+
+      ${weekReviewHtml()}
 
       <section class="card">
         <div class="card-h"><h3>ปฏิทินกำไร/ขาดทุน</h3><button class="btn small" data-act="summary">📤 สรุปเป็นรูป</button></div>
@@ -1282,6 +1452,7 @@
           ${statRow('กำไรรวม', `<span class="${cls(tot)}">${fmtMoney(tot, undefined, true)}</span>`)}
           ${statRow('R เฉลี่ย', rs.length ? `<span class="${cls(sum(rs))}">${fmtR(sum(rs) / rs.length)}</span>` : '-')}
         </div>
+        ${list.some(t => !t.setups.length) ? `<div class="tag-cta"><button class="btn small" data-act="tag-start">🏷️ ไล่ติด Setup (${list.filter(t => !t.setups.length).length} ออเดอร์ยังไม่มี)</button></div>` : ''}
         ${list.length ? `<details class="analysis" ${anaOpen ? 'open' : ''}><summary>📊 วิเคราะห์ตาม Setup / Session / เวลา / คู่เงิน</summary>
           <p class="muted small stat-note">เฉลี่ย = กำไรเฉลี่ยต่อออเดอร์ที่มีผลกำไร/ขาดทุน (ตัวบอกว่าทำเงินจริงไหม) · PF = กำไรรวม ÷ ขาดทุนรวม (มากกว่า 1 = ได้กำไร) · แถวจาง = น้อยกว่า ${FEW_N} ออเดอร์ ยังสรุปไม่ได้</p>
           ${setupTables(list)}
@@ -1519,7 +1690,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.42</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.43</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -1694,9 +1865,11 @@
       <div class="sg-h">${SG_LABEL[g]} <small class="muted">${sgSingle(g) ? '(เลือก 1)' : '(เลือกได้หลายอัน)'}</small></div>
       <div class="chips select">${a.map(s => `<button type="button" class="chip ${e.setups.includes(s) ? 'on' : ''}" data-act="tog-chip" data-g="${g}" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>`).join('')}</div>`;
     const nv = v => (v == null ? '' : v);
+    const guard = entry ? null : dayGuard();
     openModal(`
       <h2>${entry ? 'แก้ไข' : 'บันทึก'}ออเดอร์</h2>
       <form id="tradeForm" data-id="${entry ? esc(entry.id) : ''}" novalidate>
+        ${guard ? `<div class="alert ${guard.stop ? 'danger' : 'warn'} small ${e.date === today() ? '' : 'hidden'}" id="guardBox">${guard.stop ? '🛑' : '⚠️'} ${guardMsg(guard)} — ${guard.stop ? 'ควรหยุดพักวันนี้' : 'พักสัก 15–30 นาทีก่อนเข้าไม้ถัดไปไหม?'}</div>` : ''}
         <div class="row2">
           <label>วันที่<input type="date" name="date" value="${esc(e.date)}"></label>
           ${timeField(e.time, e.date)}
@@ -1847,7 +2020,8 @@
     if (!man.length) return '';
     const plan = man.filter(t => t.closeWhy && t.closeWhy.plan);
     return statTable('🚪 ปิดเองก่อน TP', groupStats(man, t => [whyLabel(t)]))
-      + (plan.length ? statTable('กติกาที่ใช้ปิด', groupStats(plan, t => [t.closeWhy.t])) : '');
+      + (plan.length ? statTable('กติกาที่ใช้ปิด', groupStats(plan, t => [t.closeWhy.t])) : '')
+      + leftTable(man);
   }
   function ckSettingsHtml() {
     const L = S.settings.checklist;
@@ -1885,6 +2059,7 @@
     $('#rrInfo').innerHTML = parts.join(' · ') || '<span class="muted">ใส่จุดเข้า + SL แล้วระบบคำนวณ R ให้อัตโนมัติ</span>';
     updateChecklist(f, t);
     const wb = $('#whyBox'); if (wb) wb.classList.toggle('hidden', t.result !== 'manual');
+    const gb = $('#guardBox'); if (gb) gb.classList.toggle('hidden', f.elements.date.value !== today());
     // กำไรสุทธิ
     const amt = g('amount');
     const net = amt == null ? null : (f.elements.pside.value === 'loss' ? -amt : amt) - (g('commission') || 0) + (g('swap') || 0);
@@ -3966,7 +4141,11 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       case 'add':
         if (busy) break;
         if (tab === 'cash') openCashForm();
-        else if (tab === 'trades') openTradeForm();
+        else if (tab === 'trades') {
+          const g = dayGuard();
+          if (g && g.stop && !(await confirmBox(`🛑 ${guardMsg(g)} — ตามกฎควรหยุดพักวันนี้ ยังจะบันทึก/เข้าออเดอร์ใหม่ไหม? (ถ้าบันทึกออเดอร์ของวันก่อน กดต่อได้เลย)`, 'บันทึกต่อ'))) break;
+          openTradeForm();
+        }
         else if (tab === 'pnl') openPnlForm();
         else openAddMenu();
         break;
@@ -4173,6 +4352,17 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
 
       // --- delete ---
       case 'del-pnl': deleteRecord(t, 'pnl', 'pnlForm', 'ลบรายการนี้และรูปที่แนบ?'); break;
+      case 'tag-start': {
+        const mon = t.dataset.mon;
+        startTag(mon && DATE_RE.test(mon)
+          ? S.trades.filter(x => inAcc(x) && x.kind === 'real' && x.date >= mon && x.date <= addDays(mon, 6))
+          : filteredTrades());
+        break;
+      }
+      case 'tag-save': saveTag(); break;
+      case 'tag-skip': if (tagQ) { tagQ.i++; drawTag(); } break;
+      case 'tag-end': endTag(); break;
+      case 'tag-img': { const d = await getImg(t.dataset.img); if (d) showImage(d); break; }
       case 'chart-open': openChart(); break;
       case 'chart-close': closeChart(); break;
       case 'chart-tf': if (CHART_TF.some(x => x[0] === t.dataset.tf)) { try { localStorage.setItem(CHART_KEY, JSON.stringify({ tf: t.dataset.tf })); } catch { /* จำไม่ได้ก็ไม่เป็นไร */ } mountChart(); } break;
@@ -4309,7 +4499,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       }
       case 'export': doExport(t); break;
       case 'export-now': doExport(t, true); break;
-      case 'snooze-backup': S.settings.backupSnooze = Date.now() + 7 * DAY_MS; saveSettings(); render(); break;
+      case 'snooze-backup': S.settings.backupSnooze = Date.now() + 3 * DAY_MS; saveSettings(); render(); toast('จะเตือนอีกครั้งใน 3 วัน'); break;
       case 'import': $('#importFile').click(); break;
     }
   });

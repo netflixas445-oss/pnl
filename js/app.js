@@ -62,6 +62,11 @@
     { id: 'ex5', text: 'ถือข้าม Session / นานเกินแผนแล้วไม่ไปไหน → ปิด' },
   ];
   const WHY_OFF = '⚠️ นอกแผน (อารมณ์)', WHY_NONE = '❔ ยังไม่ระบุ';
+  // v2.45: 🤖 ผลเช็คแผนกับ AI ก่อนเข้า (เก็บติดออเดอร์) { v: match|partial|no, s: [Setup ที่ AI จับคู่], at, rid }
+  const AIP = { match: '✅ ตรงแผน', partial: '⚠️ ตรงบางส่วน', no: '❌ ไม่ตรงแผน' };
+  const cleanAiPlan = p => (!p || typeof p !== 'object' || !AIP[p.v] ? null : {
+    v: p.v, s: Array.isArray(p.s) ? [...new Set(p.s.map(x => String(x).trim().slice(0, 40)).filter(Boolean))].slice(0, 6) : [],
+    at: +p.at || 0, ...(isId(p.rid) ? { rid: p.rid } : {}) });
   // closeWhy: { plan: true, t: ข้อความกติกา ณ ตอนบันทึก } | { plan: false, t: '' } | null
   const cleanWhy = w => (!w || typeof w !== 'object' ? null
     : w.plan === true && typeof w.t === 'string' && w.t.trim() ? { plan: true, t: w.t.trim().slice(0, 80) }
@@ -141,6 +146,7 @@
       note: String(r.note || ''), link: safeUrl(r.link), imageIds: ids(r.imageIds),
       ...(isId(r.mt5Id) ? { mt5Id: r.mt5Id } : {}),
       ...(DATE_RE.test(r.closeDate || '') ? { closeDate: r.closeDate, closeTime: cleanTime(r.closeTime) } : {}),
+      ...(cleanAiPlan(r.aiPlan) ? { aiPlan: cleanAiPlan(r.aiPlan) } : {}),
       createdAt: +r.createdAt || 0, updatedAt: +r.updatedAt || 0,
     };
   }
@@ -156,7 +162,7 @@
     if (!r || !isId(r.id) || typeof r.text !== 'string') return null;
     const s = v => String(v || '').slice(0, 200);
     return {
-      id: r.id, kind: ['day', 'range', 'image', 'news'].includes(r.kind) ? r.kind : 'day', title: s(r.title), model: s(r.model),
+      id: r.id, kind: ['day', 'range', 'image', 'news', 'plan'].includes(r.kind) ? r.kind : 'day', title: s(r.title), model: s(r.model),
       text: r.text.slice(0, 200000), date: DATE_RE.test(r.date || '') ? r.date : '', from: DATE_RE.test(r.from || '') ? r.from : '',
       to: DATE_RE.test(r.to || '') ? r.to : '', tradeId: isId(r.tradeId) ? r.tradeId : '',
       inTok: +r.inTok || 0, outTok: +r.outTok || 0, cost: +r.cost || 0, createdAt: +r.createdAt || 0, updatedAt: +r.updatedAt || 0,
@@ -179,6 +185,7 @@
       contracts: {}, // ขนาดสัญญาที่ผู้ใช้เพิ่มเอง { SYMBOL: { size, q } }
       exitRules: DEFAULT_EXIT_RULES.map(r => ({ ...r })), // 🚪 กติกาปิดก่อน TP [{ id, text }]
       checklist: [], // ✅ Checklist ก่อนเข้าออเดอร์ [{ id, text, auto: ''|'rr'|'limit', rr }]
+      setupDesc: {}, // v2.45: คำอธิบาย/กฎของแต่ละ Setup { ชื่อ: ข้อความ } — ให้ AI เช็คแผนเข้าใจสไตล์ผู้ใช้
     },
   };
   // ค่าที่แยกตามเครื่อง (สกุลเงินที่แสดง, บัญชีที่เลือก, ค่าล่าสุดในฟอร์ม)
@@ -251,7 +258,7 @@
   };
   // v2.28: ประวัติค่าตั้งค่า (เก็บในเครื่องนี้ 15 ครั้งล่าสุด) — กู้คืนได้ถ้าค่าหาย/ถูกทับ
   const HIST_KEY = 'ma3-settings-hist', HIST_MAX = 15, HIST_MERGE_MS = 10 * 60 * 1000;
-  const HIST_FIELDS = ['setups', 'setupGroups', 'sgMulti', 'setupFavs', 'checklist', 'exitRules', 'lossLimit', 'target', 'contracts'];
+  const HIST_FIELDS = ['setups', 'setupGroups', 'sgMulti', 'setupFavs', 'setupDesc', 'checklist', 'exitRules', 'lossLimit', 'target', 'contracts'];
   const histLoad = () => { try { const h = JSON.parse(localStorage.getItem(HIST_KEY)); return Array.isArray(h) ? h.filter(x => x && x.data && x.at) : []; } catch { return []; } };
   const histPick = () => Object.fromEntries(HIST_FIELDS.map(k => [k, JSON.parse(JSON.stringify(S.settings[k] ?? null))]));
   function histRecord(src) {
@@ -266,7 +273,7 @@
     } catch (e) { console.warn('history', e); }
   }
   const histSummary = d => [`Setup ${(d.setups || []).length}`, `Checklist ${(d.checklist || []).length}`, `ชุดโปรด ${(d.setupFavs || []).length}`].join(' · ');
-  const HIST_NAMES = { setups: 'Setup', setupGroups: 'กลุ่ม Setup', sgMulti: 'โหมดเลือกกลุ่ม', setupFavs: 'ชุดโปรด', checklist: 'Checklist', exitRules: 'กติกาปิดก่อน TP', lossLimit: 'ลิมิตขาดทุน', target: 'เป้าหมาย', contracts: 'ขนาดสัญญา' };
+  const HIST_NAMES = { setups: 'Setup', setupGroups: 'กลุ่ม Setup', sgMulti: 'โหมดเลือกกลุ่ม', setupFavs: 'ชุดโปรด', setupDesc: 'คำอธิบาย Setup', checklist: 'Checklist', exitRules: 'กติกาปิดก่อน TP', lossLimit: 'ลิมิตขาดทุน', target: 'เป้าหมาย', contracts: 'ขนาดสัญญา' };
   const histDiff = d => HIST_FIELDS.filter(k => JSON.stringify(d[k] ?? null) !== JSON.stringify(S.settings[k] ?? null)).map(k => HIST_NAMES[k]);
   function histHtml() {
     const h = histLoad();
@@ -395,6 +402,10 @@
   const favKey = f => `${f.side || ''}:${sortSetups(f.setups).join('|')}`;
   const favBarHtml = () => `<div class="chips sg-fav" id="setupFavs">${S.settings.setupFavs.map((f, i) => `<button type="button" class="chip fav" data-act="fav-apply" data-i="${i}" title="${esc(f.name)}">⭐ ${SIDE_ICON[f.side] || ''}${esc(f.name)}</button>`).join('')}
     ${S.settings.setupFavs.length < MAX_FAVS ? '<button type="button" class="chip fav-add" data-act="fav-save">＋ บันทึกที่เลือกเป็นชุดโปรด</button>' : ''}</div>`;
+  const SD_MAX = 400;
+  const cleanSetupDesc = o => Object.fromEntries(Object.entries(o).filter(([k, v]) => k && k.length <= 40 && !BAD_KEYS.has(k) && typeof v === 'string' && v.trim())
+    .slice(0, 60).map(([k, v]) => [k, v.trim().slice(0, SD_MAX)]));
+  const setupDescOf = name => (Object.prototype.hasOwnProperty.call(S.settings.setupDesc || {}, name) ? S.settings.setupDesc[name] : '');
   const setupGroupOf = name => {
     const sg = S.settings.setupGroups || {};
     return Object.prototype.hasOwnProperty.call(sg, name) && SG_KEYS.includes(sg[name]) ? sg[name] : guessSetupGroup(name);
@@ -436,6 +447,7 @@
     if (m.setupGroups && typeof m.setupGroups === 'object' && !Array.isArray(m.setupGroups)) s.setupGroups = cleanSetupGroups(m.setupGroups);
     if (Array.isArray(m.exitRules)) s.exitRules = m.exitRules.filter(c => c && isId(c.id) && typeof c.text === 'string' && c.text.trim()).slice(0, 20).map(c => ({ id: c.id, text: c.text.trim().slice(0, 80) }));
     if (Array.isArray(m.setupFavs)) { favsMigrated = false; s.setupFavs = cleanFavs(m.setupFavs); }
+    if (m.setupDesc && typeof m.setupDesc === 'object' && !Array.isArray(m.setupDesc)) s.setupDesc = cleanSetupDesc(m.setupDesc);
     if (m.sgMulti && typeof m.sgMulti === 'object') s.sgMulti = Object.fromEntries(SG_KEYS.filter(g => typeof m.sgMulti[g] === 'boolean').map(g => [g, m.sgMulti[g]]));
     if (Array.isArray(m.setups)) s.sgVer = Math.max(+m.sgVer || 0, 1);
     // หมายเหตุ: ห้ามใช้ optNum(x) >= 0 ตรงๆ เพราะ null >= 0 เป็น true ใน JS
@@ -1285,6 +1297,7 @@
           <b>${esc(t.symbol)}</b><span class="side ${t.side}">${t.side.toUpperCase()}</span>
           ${t.kind === 'test' ? '<span class="kind-test">🧪 ทดสอบ</span>' : ''}
           ${t.checks.length ? ckBadge(t) : ''}
+          ${t.aiPlan ? `<span class="ai-badge ${t.aiPlan.v}" title="AI เช็คแผนก่อนเข้า">🤖${AIP[t.aiPlan.v].slice(0, 2)}</span>` : ''}
           ${t.result ? `<span class="res ${t.result}">${RESULT_LABEL[t.result]}</span>` : ''}
           <span class="grow"></span>
           ${t.pnl != null ? `<b class="${cls(tradeNet(t))}">${fmtMoney(tradeNet(t), t.currency, true)}</b>` : ''}
@@ -1460,6 +1473,7 @@
           ${setupTables(list)}
           ${ckTables(list)}
           ${whyTables(list)}
+          ${statTable('🤖 AI เช็คแผน', groupStats(list.filter(t => t.aiPlan), t => [AIP[t.aiPlan.v]]))}
           ${timed.length ? `${statTable('Session', groupStats(timed, t => [SESS_LABEL[sessionOf(t.time)]]))}
             <div class="lbl">กำไรตามชั่วโมง (เวลาไทย)</div>
             <div class="chart-box short"><canvas id="hrChart"></canvas></div>` : '<p class="muted small">ใส่เวลาในออเดอร์เพื่อดูผลตาม Session และรายชั่วโมง</p>'}
@@ -1647,10 +1661,10 @@
 
       <section class="card">
         <h3>🎯 รายการ Setup</h3>
-        <p class="muted small">ใช้เลือกตอนบันทึกออเดอร์ · ปุ่มข้างชื่อกลุ่ม = สลับ เลือก 1 / หลายอัน<br>แตะชื่อ Setup เพื่อย้ายกลุ่ม · ✕ ลบออกจากรายการ (ออเดอร์เดิมไม่หาย)</p>
+        <p class="muted small">ใช้เลือกตอนบันทึกออเดอร์ · ปุ่มข้างชื่อกลุ่ม = สลับ เลือก 1 / หลายอัน<br>แตะชื่อ Setup เพื่อ <b>เขียนคำอธิบาย/กฎ</b> หรือย้ายกลุ่ม (📝 = มีคำอธิบายแล้ว · AI ใช้ตอนเช็คแผน) · ✕ ลบออกจากรายการ (ออเดอร์เดิมไม่หาย)</p>
         ${S.settings.setups.length ? groupSetups(S.settings.setups).map(([g, a]) => `<div class="sg"><div class="sg-h">${SG_LABEL[g]}
           ${g === 'other' ? '<small class="muted">(เลือกได้หลายอัน)</small>' : `<button type="button" class="sg-mode" data-act="sg-multi" data-g="${g}">${sgSingle(g) ? 'เลือก 1' : 'เลือกได้หลายอัน'} ⇄</button>`}</div>
-          <div class="chips">${a.map(s => `<span class="chip on"><button type="button" class="chip-mv" data-act="mv-setup" data-v="${esc(s)}" title="แตะเพื่อย้ายกลุ่ม">${esc(s)}</button><button class="chip-x" data-act="rm-setup" data-v="${esc(s)}" aria-label="ลบ">✕</button></span>`).join('')}</div></div>`).join('') : '<p class="muted small">ยังไม่มี</p>'}
+          <div class="chips">${a.map(s => `<span class="chip on"><button type="button" class="chip-mv" data-act="mv-setup" data-v="${esc(s)}" title="แตะเพื่อเขียนคำอธิบาย / ย้ายกลุ่ม">${setupDescOf(s) ? '📝 ' : ''}${esc(s)}</button><button class="chip-x" data-act="rm-setup" data-v="${esc(s)}" aria-label="ลบ">✕</button></span>`).join('')}</div></div>`).join('') : '<p class="muted small">ยังไม่มี</p>'}
         <div class="inline sg-add"><input id="newSetup" type="text" maxlength="40" placeholder="เพิ่ม Setup ใหม่">
           <select id="newSetupG" aria-label="กลุ่ม"><option value="">กลุ่ม: อัตโนมัติ</option>${SETUP_GROUPS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
           <button class="btn" data-act="add-setup">เพิ่ม</button></div>
@@ -1692,7 +1706,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.44</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.45</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -1919,10 +1933,12 @@
         ${linkField(e.link)}
         ${imgSection()}
         <div id="aiImgSlot"></div>
+        ${planBoxHtml(e)}
         ${entry && !entry.mt5Id && mergeCands(entry).length ? `<div class="alert info small merge-hint">🔗 พบออเดอร์ MT5 ที่น่าจะเป็นตัวเดียวกัน
           <button type="button" class="btn small" data-act="merge-open" data-id="${esc(entry.id)}">รวมกับ MT5</button><br><span class="muted">(ใช้ข้อมูลที่บันทึกไว้แล้ว — ถ้าแก้ฟอร์มนี้อยู่ กดบันทึกก่อน)</span></div>` : ''}
         ${formActions(entry ? 'del-trade' : '')}
       </form>`);
+    planRes = null;
     initImgs(e.imageIds);
     updateRR();
   }
@@ -2306,6 +2322,7 @@
       closeDate: old ? old.closeDate : undefined, closeTime: old ? old.closeTime : undefined, // วันที่ปิดจาก MT5 ต้องไม่หายเมื่อแก้ไข
       note: String(fd.get('note') || '').trim(), link, imageIds: imgs.map(i => i.id),
       mt5Id: old ? old.mt5Id : undefined, // เก็บเลข Position จาก MT5 ไว้ (กันนำเข้าซ้ำ)
+      aiPlan: planRes || (old ? old.aiPlan : undefined), // ผลเช็คแผนกับ AI ล่าสุดของฟอร์มนี้
       createdAt: old ? old.createdAt : Date.now(), updatedAt: Date.now(),
     });
     if (!rec) return toast('ข้อมูลไม่ถูกต้อง');
@@ -2725,6 +2742,7 @@
       link: x.link || m.link || '',
       checks: m.checks.length ? m.checks : x.checks,
       closeWhy: m.closeWhy || x.closeWhy || null, // cleanTrade เก็บไว้เฉพาะผล "ปิดเอง"
+      aiPlan: m.aiPlan || x.aiPlan || null,
       updatedAt: Date.now(),
     });
   }
@@ -2881,6 +2899,7 @@
       `R=${r == null ? '-' : r.toFixed(2)}`, `session=${SESS_LABEL[sessionOf(t.time)] || '-'}`,
       t.setups.length ? `setup=${sortSetups(t.setups).map(s => `${SG_PLAIN[setupGroupOf(s)]}:${s}`).join(' / ')}` : '',
       t.result === 'manual' ? `ปิดเพราะ=${t.closeWhy ? (t.closeWhy.plan ? `กติกา"${t.closeWhy.t}"` : 'นอกแผน(อารมณ์)') : 'ไม่ระบุ'}` : '',
+      t.aiPlan ? `AIเช็คแผนก่อนเข้า=${AIP[t.aiPlan.v]}` : '',
       t.checks.length ? `checklist=${t.checks.filter(c => c.ok).length}/${t.checks.length}${t.checks.some(c => !c.ok) ? ` ข้าม:[${t.checks.filter(c => !c.ok).map(c => c.t).join('; ')}]` : ''}` : '',
       t.note ? `note="${t.note.replace(/\s+/g, ' ').slice(0, 160)}"` : ''].filter(Boolean).join(' | ');
   }
@@ -3134,6 +3153,179 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     runAi({ title: c.title, effort: c.effort }, { rep: c.rep, content: c.content, effort: c.effort });
   }
 
+  // =====================================================================
+  //  v2.45: 🤖 เช็คแผนกับ AI ก่อนเข้า (ใช้รูปกราฟที่แนบในฟอร์ม + แผน + กฎ Setup/Checklist ของผู้ใช้)
+  //  AI ไม่ได้ดูกราฟ TradingView ในแอปเอง (เบราว์เซอร์ไม่อนุญาตให้อ่านหน้าเว็บอื่นที่ฝังไว้) → ผู้ใช้แคปหน้าจอแล้วแนบ
+  // =====================================================================
+  let planRes = null;  // ผลเช็คของฟอร์มที่เปิดอยู่ (บันทึกติดออเดอร์ตอนกดบันทึก)
+  let planPick = [];   // Setup ที่ AI จับคู่ได้ (ปุ่ม "ใช้ Setup นี้")
+  const PLAN_SYSTEM = `คุณคือผู้ช่วยตรวจแผนเทรด "ก่อนเข้า" ของเทรดเดอร์รายย่อยคนหนึ่ง (เทรด XAUUSD เป็นหลัก บัญชี Exness Standard หน่วย USD เวลาไทย)
+หน้าที่: ดูรูปกราฟที่เขาแคปมา + แผนที่กรอก แล้วเทียบกับ "กฎของเขาเอง" (คำอธิบาย Setup และ Checklist) ว่าแผนนี้เข้ากับ Setup ไหน ผ่านข้อไหน และมีจุดเสี่ยงอะไรที่มองเห็นได้
+- อ้างเฉพาะสิ่งที่เห็นในรูปจริง (โครงสร้าง, BOS/CHoCH, OB, FVG, โซน, Liquidity, ระยะ SL/TP เทียบโครงสร้าง) ถ้ารูปไม่ชัด TF ไม่พอ หรือไม่เห็นจุดเข้า ให้บอกตรงๆ ห้ามเดา
+- ไม่ทำนายว่าราคาจะขึ้นหรือลง ไม่สั่งให้ซื้อหรือขาย ไม่ให้คำแนะนำการลงทุน — คำตัดสินคือแผนนี้ "ตรงแผน / ตรงบางส่วน / ไม่ตรงแผน" เมื่อเทียบกับกฎที่เขาเขียนไว้เท่านั้น การตัดสินใจเข้าหรือไม่เป็นของเขา
+- ถ้า Setup ไหนไม่มีคำอธิบาย ให้ตีความจากชื่อแบบระมัดระวัง และบอกว่าตีความจากชื่อ
+- ตอบภาษาไทย กระชับ (ไม่เกินประมาณ 350 คำ) Markdown ง่าย: ##, -, ** — ห้ามใช้ตาราง
+- โครงคำตอบ: ## สรุป (1–2 บรรทัด) / ## Setup ที่ตรง / ## Checklist / ## จุดเสี่ยงที่เห็น / ## ถ้าจะเข้า ควรรอดูอะไรเพิ่ม
+- บรรทัดสุดท้ายของคำตอบต้องเป็นบรรทัดเดียวตามรูปแบบนี้เป๊ะ (ระบบอ่านอัตโนมัติ ไม่ต้องอธิบาย):
+RESULT: {"verdict":"match|partial|no","setups":["ชื่อ Setup ตรงตามรายการของเขา"]}`;
+
+  function planBoxHtml(e) {
+    const p = cleanAiPlan(e.aiPlan);
+    return `<div class="plan-box" id="planBox">
+      <div class="plan-h"><b>🤖 เช็คแผนกับ AI</b> <small class="muted">ใช้รูปกราฟที่แนบด้านบน (แนะนำ TF ใหญ่ + TF เข้า)</small></div>
+      ${p ? `<div class="small plan-last">ผลเช็คล่าสุด: <span class="ai-badge ${p.v}">${AIP[p.v]}</span>${p.s.length ? ` · ${esc(p.s.join(', '))}` : ''}${p.at ? ` <span class="muted">· ${fmtTs(p.at)}</span>` : ''}</div>` : ''}
+      <div class="ai-out md plan-out hidden" id="planOut"></div>
+      <div class="muted small" id="planMeta"></div>
+      <div class="inline wrap plan-acts">
+        <button type="button" class="btn" data-act="chart-open">📈 ดูกราฟ</button>
+        <button type="button" class="btn primary" data-act="plan-check" id="planBtn">🤖 เช็คแผนกับ AI</button>
+      </div>
+    </div>`;
+  }
+  // สถิติจริงของแต่ละ Setup (ออเดอร์จริง USD) — ส่งให้ AI เป็นบริบท
+  function setupStatText() {
+    const real = S.trades.filter(t => inAcc(t) && t.kind === 'real' && isUSD(t) && t.setups.length);
+    return groupStats(real, t => t.setups).map(g => {
+      const wl = g.w + g.l, ar = g.rs.length ? sum(g.rs) / g.rs.length : null;
+      return `  - ${g.k}: ${g.n} ออเดอร์, win ${wl ? Math.round((g.w / wl) * 100) : 0}%, R เฉลี่ย ${ar == null ? '-' : ar.toFixed(2)}, net ${round2(g.pnl)} USD`;
+    }).join('\n');
+  }
+  // ข่าวที่ใกล้เวลาแผน (จากสรุปข่าวสัปดาห์นี้) −30 นาที ถึง +4 ชม.
+  function planNewsText(date, time) {
+    const base = Date.parse(`${date}T${time || nowTime()}:00+07:00`);
+    if (!Number.isFinite(base)) return '';
+    return naEvents.filter(e => { const ts = evTs(e); return Number.isFinite(ts) && ts >= base - 30 * 60000 && ts <= base + 4 * 3600000; })
+      .sort((a, b) => evTs(a) - evTs(b)).slice(0, 8)
+      .map(e => `  - ${e.date} ${e.time} ${e.title || e.titleEn}${e.importance === 'high' ? ' (สำคัญสูง)' : ''}`).join('\n');
+  }
+  function readPlan(f) {
+    const g = n => { const v = f.elements[n].value.trim(); return v === '' || !Number.isFinite(+v) ? null : +v; };
+    return {
+      date: f.elements.date.value, time: cleanTime(f.elements.time.value), symbol: normSym(f.elements.symbol.value) || 'XAUUSD',
+      side: f.elements.side.value === 'sell' ? 'sell' : 'buy', entry: g('entry'), sl: g('sl'), tp: g('tp'), lot: g('lot'),
+      setups: sortSetups($$('#setupChips .chip.on', f).map(b => b.dataset.v)), note: String(f.elements.note.value || '').trim(),
+    };
+  }
+  function buildPlanText(p, nImg) {
+    const rr = plannedRR(p), risk = p.lot != null ? (() => { const c = calcLot({ symbol: p.symbol, entry: p.entry, sl: p.sl, tp: p.tp, bal: balanceIn(), risk: 1, mode: 'usd' }); return c && !c.err && c.perLot ? round2(c.perLot * p.lot) : null; })() : null;
+    const setups = S.settings.setups;
+    const ck = S.settings.checklist;
+    const news = planNewsText(p.date, p.time);
+    const stats = setupStatText();
+    return `## งาน: เช็คแผนก่อนเข้าออเดอร์ (รูปกราฟที่แนบ ${nImg} รูป — ผู้ใช้แคปจาก TradingView ฟีด STONEXTRADING ใกล้เคียง Exness)
+## แผน
+- ${p.symbol} ${p.side.toUpperCase()} | วันที่ ${p.date} เวลา ${p.time || 'ไม่ระบุ'} (เวลาไทย) | Session ${SESS_LABEL[sessionOf(p.time)] || '-'}
+- จุดเข้า ${p.entry ?? '-'} | SL ${p.sl ?? '-'} | TP ${p.tp ?? '-'} | RR แผน ${rr == null ? '-' : '1:' + rr.toFixed(2)} | Lot ${p.lot ?? '-'}${risk != null ? ` | เสี่ยงประมาณ ${risk} USD` : ''}
+- Setup ที่ผู้ใช้เลือกเอง: ${p.setups.length ? p.setups.join(', ') : 'ยังไม่ได้เลือก'}
+${p.note ? `- บันทึกของผู้ใช้: "${p.note.replace(/\s+/g, ' ').slice(0, 300)}"\n` : ''}
+## รายการ Setup ของผู้ใช้ (ชื่อ — กลุ่ม — คำอธิบาย/กฎ)
+${setups.map(s => `- ${s} — ${SG_PLAIN[setupGroupOf(s)]} — ${setupDescOf(s) || '(ไม่มีคำอธิบาย)'}`).join('\n') || '-'}
+กลุ่ม ${SG_KEYS.filter(sgSingle).map(g => SG_PLAIN[g]).join(', ') || '-'} ปกติเลือกได้ 1 อัน
+
+## Checklist ก่อนเข้าของผู้ใช้
+${ck.length ? ck.map((c, i) => `${i + 1}. ${c.text}${c.auto === 'rr' ? ` (RR ≥ ${c.rr})` : ''}`).join('\n') : 'ยังไม่ได้ตั้ง'}
+
+## ความเสี่ยงวันนี้
+${riskText()}
+${(() => { const g = dayGuard(); return g ? `- ${guardMsg(g)}` : ''; })()}
+
+## ข่าวใกล้เวลานี้ (จากปฏิทินข่าวในแอป)
+${news || 'ไม่มีข้อมูลข่าวในช่วงนี้ (อาจยังไม่ได้สรุปข่าวสัปดาห์นี้)'}
+
+## สถิติจริงของแต่ละ Setup ในบัญชีผู้ใช้
+${stats || 'ยังไม่มีข้อมูล'}`;
+  }
+  const PLAN_RE = /\n?\s*RESULT:\s*(\{[^\n]*\})\s*$/;
+  const planShow = txt => txt.replace(/\n?\s*RESULT:[\s\S]*$/, '').trimEnd();
+  function parsePlan(txt) {
+    const m = PLAN_RE.exec(txt.trimEnd()); if (!m) return null;
+    try {
+      const j = JSON.parse(m[1]);
+      if (!AIP[j.verdict]) return null;
+      const lower = new Map(S.settings.setups.map(x => [x.toLowerCase(), x]));
+      const ss = (Array.isArray(j.setups) ? j.setups : []).map(x => lower.get(String(x).trim().toLowerCase())).filter(Boolean);
+      return { v: j.verdict, s: [...new Set(ss)].slice(0, 6) };
+    } catch { return null; }
+  }
+  async function aiPlanCheck(btn) {
+    const f = $('#tradeForm'); if (!f) return;
+    if (aiRunning) return toast('AI กำลังทำงานอยู่ รอสักครู่');
+    const cfg = aiCfg();
+    if (!cfg.key) return toast('ยังไม่ได้ใส่ API Key — ตั้งค่า → 🤖 AI โค้ช (บันทึกฟอร์มนี้ก่อนออกไป)', 5000);
+    if (formImgs.some(i => i.loading)) return toast('รอโหลดรูปสักครู่');
+    const imgs = formImgs.filter(i => i.data).slice(-3);
+    if (!imgs.length) return toast('แนบรูปกราฟก่อน — กด 📈 ดูกราฟ แคปหน้าจอ แล้ว "+ เพิ่มรูป" (แนะนำ 2 รูป: TF ใหญ่ + TF เข้า)', 5000);
+    const p = readPlan(f);
+    if (p.entry == null || p.sl == null) return toast('ใส่จุดเข้าและ SL ก่อน');
+    if ((p.side === 'buy' && p.sl >= p.entry) || (p.side === 'sell' && p.sl <= p.entry)) return toast('SL อยู่ผิดฝั่ง — ตรวจ BUY/SELL และ SL ก่อน');
+    const content = [
+      ...imgs.map(i => { const m = /^data:(image\/(?:jpeg|png|webp|gif));base64,(.+)$/.exec(i.data); return m ? { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } } : null; }).filter(Boolean),
+      { type: 'text', text: buildPlanText(p, imgs.length) },
+    ];
+    const token = formToken, out = $('#planOut'), meta = $('#planMeta');
+    const live = () => token === formToken && $('#planOut');
+    out.classList.remove('hidden');
+    out.innerHTML = '<div class="ai-wait">⏳ AI กำลังดูกราฟและเทียบกับกฎของคุณ... (ประมาณ 10–40 วินาที)</div>';
+    meta.textContent = ''; btn.disabled = true; btn.textContent = '⏳ กำลังเช็ค...';
+    aiRunning = true;
+    let A = null, text = '', last = 0, wake = null;
+    try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch { /* ignore */ }
+    try {
+      const ai = await aiClient(); A = ai.Anthropic;
+      const stream = ai.client.beta.messages.stream({
+        model: ai.model, max_tokens: 16000,
+        betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+        output_config: { effort: 'medium' }, system: PLAN_SYSTEM,
+        messages: [{ role: 'user', content }],
+      });
+      for await (const ev of stream) {
+        if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') {
+          text += ev.delta.text;
+          const now = Date.now();
+          if (live() && now - last > 150) { last = now; $('#planOut').innerHTML = mdToHtml(planShow(text)) || '<div class="ai-wait">⏳ ...</div>'; }
+        }
+      }
+      const msg = await stream.finalMessage();
+      if (msg.stop_reason === 'refusal') throw new Error('AI ปฏิเสธการวิเคราะห์ครั้งนี้ ลองใหม่อีกครั้ง');
+      text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('') || text;
+      const res = parsePlan(text), cost = aiCost(msg.model, msg.usage || {}), u = msg.usage || {};
+      const shown = planShow(text);
+      const rep = {
+        id: uid(), kind: 'plan', title: `เช็คแผน ${p.symbol} ${p.side.toUpperCase()} ${fmtShort(p.date)}${p.time ? ' ' + p.time : ''}${res ? ' · ' + AIP[res.v] : ''}`,
+        model: msg.model, text: shown, date: p.date, tradeId: f.dataset.id || '',
+        inTok: u.input_tokens || 0, outTok: u.output_tokens || 0, cost: round2(cost * 1000) / 1000, createdAt: Date.now(),
+      };
+      try { await store.put('reports', rep); if (S.reportsLoaded) upsert(S.reports, rep); } catch (e2) { console.warn('save plan report', e2); }
+      if (!live()) { toast(`เช็คแผนเสร็จ${res ? ': ' + AIP[res.v] : ''} — ดูได้ที่แท็บ 🤖 AI`, 5000); return; }
+      planRes = res ? { v: res.v, s: res.s, at: Date.now(), rid: rep.id } : null;
+      planPick = res ? res.s : [];
+      const cur = new Set($$('#setupChips .chip.on', f).map(b => b.dataset.v));
+      const need = planPick.filter(x => !cur.has(x) && $$('#setupChips .chip', f).some(b => b.dataset.v === x));
+      $('#planOut').innerHTML = (res ? `<div class="plan-verdict ${res.v}">${AIP[res.v]}${res.s.length ? ` · <b>${esc(res.s.join(', '))}</b>` : ''}</div>` : '')
+        + mdToHtml(shown)
+        + (need.length ? `<button type="button" class="btn small" data-act="plan-apply">🎯 เลือก Setup ที่ AI จับคู่ (${esc(need.join(', '))})</button>` : '');
+      $('#planMeta').innerHTML = `✓ ${esc(msg.model)} · ~<b>$${cost.toFixed(3)}</b> (~฿${(cost * (S.settings.rate || 36)).toFixed(2)}) · ${res ? 'ผลนี้จะบันทึกติดออเดอร์เมื่อกด "บันทึก"' : 'อ่านผลสรุปไม่ได้ (ไม่บันทึกติดออเดอร์)'} · AI อาจอ่านกราฟผิด คุณเป็นคนตัดสินใจ`;
+    } catch (err) {
+      console.error(err);
+      const m = aiErrMsg(err, A);
+      if (live()) $('#planOut').innerHTML = `${text ? mdToHtml(planShow(text)) : ''}<div class="alert danger">⚠️ ${esc(m)}</div>`;
+      else toast('AI: ' + m, 5000);
+    } finally {
+      aiRunning = false;
+      if (wake) wake.release().catch(() => {});
+      if (token === formToken && btn.isConnected) { btn.disabled = false; btn.textContent = '🔁 เช็คใหม่'; }
+    }
+  }
+  function planApply() {
+    const f = $('#tradeForm'); if (!f) return;
+    for (const v of planPick) {
+      const b = $$('#setupChips .chip', f).find(x => x.dataset.v === v);
+      if (b && !b.classList.contains('on')) b.click();
+    }
+    const btn = $('[data-act="plan-apply"]', f); if (btn) btn.remove();
+    toast('เลือก Setup ตามที่ AI จับคู่แล้ว — ตรวจอีกครั้งก่อนบันทึก');
+  }
+
   function aiDay(d) {
     if (!tradesOn(d).length && !pnlIn(d, d).length && !(P.aiTest && tradesOn(d, 'test').length)) return toast('วันนี้ยังไม่มีข้อมูลให้วิเคราะห์');
     runAi({ kind: 'day', title: `สรุปวัน ${fmtDate(d)}`, content: buildDayPrompt(d), effort: 'medium', meta: { date: d } });
@@ -3229,7 +3421,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
     const el = $('#aiList'); if (!el || !S.reportsLoaded) return;
     const all = S.reports.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const list = all.filter(r => r.kind !== 'news'); // ข่าวรายสัปดาห์แสดงที่แท็บ 📅 ข่าว
-    const icon = { day: '📝', range: '📊', image: '🖼️' };
+    const icon = { day: '📝', range: '📊', image: '🖼️', plan: '🎯' };
     const mk = today().slice(0, 7);
     // ค่าใช้จ่ายรวมทุกการใช้ AI (รวมสรุปข่าวในแท็บข่าวด้วย)
     const monthCost = sum(all.filter(r => dstr(new Date(r.updatedAt || r.createdAt || 0)).startsWith(mk)).map(r => +r.cost || 0));
@@ -4318,6 +4510,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       }
       case 'ai-range-go': { const f = $('#aiRangeForm'); if (f) aiRange(f.elements.from.value, f.elements.to.value); break; }
       case 'ai-img': aiImage(id); break;
+      case 'plan-check': aiPlanCheck(t); break;
+      case 'plan-apply': planApply(); break;
       case 'ai-img-form': {
         // รูปที่เพิ่งแนบยังไม่ได้บันทึก → ต้องบันทึกก่อน (AI ใช้รูปที่บันทึกไว้)
         if (!id || formImgs.some(i => i.isNew) || removedImgs.length) { toast('กด "บันทึก" ออเดอร์ก่อน แล้วเปิดออเดอร์อีกครั้งเพื่อให้ AI ดูรูป', 4000); break; }
@@ -4438,14 +4632,25 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         S.settings.setups = S.settings.setups.filter(s => s !== v);
         // จำกลุ่มไว้ถ้ายังมีออเดอร์ที่ใช้ Setup นี้ (ตารางวิเคราะห์จะได้อยู่กลุ่มเดิม) ไม่งั้นลบทิ้ง
         if (!S.trades.some(x => x.setups.includes(v))) { const { [v]: _, ...rest } = S.settings.setupGroups; S.settings.setupGroups = rest; }
+        if (Object.prototype.hasOwnProperty.call(S.settings.setupDesc || {}, v)) { const { [v]: _d, ...rd } = S.settings.setupDesc; S.settings.setupDesc = rd; }
         saveSettings(); render(); break;
       }
       case 'mv-setup': {
         const v = t.dataset.v, cur = setupGroupOf(v);
-        openModal(`<h2>ย้าย "${esc(v)}" ไปกลุ่ม</h2>
+        openModal(`<h2>🎯 ${esc(v)}</h2>
+          <label class="lbl">คำอธิบาย / กฎของ Setup นี้ <small class="muted">(AI ใช้จับคู่ตอนเช็คแผน · ไม่เกิน ${SD_MAX} ตัวอักษร)</small></label>
+          <textarea id="sdText" rows="4" maxlength="${SD_MAX}" placeholder="เช่น ราคากวาด Low เดิม (Sweep) → CHoCH บน M5 → เข้าที่ OB ที่เกิด CHoCH · SL ใต้ Low ที่กวาด · TP Swing High ถัดไป">${esc(setupDescOf(v))}</textarea>
+          <div class="actions"><span class="grow"></span><button class="btn primary" data-act="sd-save" data-v="${esc(v)}">บันทึกคำอธิบาย</button></div>
+          <div class="lbl">ย้ายไปกลุ่ม</div>
           <div class="menu-list">${SETUP_GROUPS.map(([k, l]) => `<button class="menu-btn" data-act="mv-setup-to" data-v="${esc(v)}" data-g="${k}" ${k === cur ? 'disabled' : ''}><div><b>${l}</b>${k === cur ? '<small>อยู่กลุ่มนี้แล้ว</small>' : ''}</div></button>`).join('')}</div>
           <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ยกเลิก</button></div>`);
         break;
+      }
+      case 'sd-save': {
+        const v = t.dataset.v, el = $('#sdText'); if (!el || !v || BAD_KEYS.has(v)) break;
+        const txt = el.value.trim().slice(0, SD_MAX), { [v]: _, ...rest } = S.settings.setupDesc || {};
+        S.settings.setupDesc = txt ? { ...rest, [v]: txt } : rest;
+        saveSettings(); closeModal(); render(); toast(txt ? 'บันทึกคำอธิบายแล้ว ✓' : 'ลบคำอธิบายแล้ว'); break;
       }
       case 'mv-setup-to': {
         const v = t.dataset.v, g = t.dataset.g;

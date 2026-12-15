@@ -574,3 +574,17 @@ html.chart-on, html.chart-on body { overscroll-behavior: none; } /* ปิด pu
 .tag-trade .grow { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .wk-notes { margin: 10px 0 4px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .wk-notes .btn { margin-left: 6px; }
+
+/* v2.45: 🤖 เช็คแผนกับ AI */
+.plan-box{border:1px solid var(--line, #2a3340);border-radius:12px;padding:10px 12px;margin:10px 0;background:rgba(120,140,255,.05)}
+.plan-h{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;margin-bottom:6px}
+.plan-last{margin:4px 0 6px}
+.plan-out{margin:8px 0;max-height:60vh;overflow:auto}
+.plan-acts{margin-top:8px;gap:8px}
+.plan-verdict{font-weight:700;padding:6px 10px;border-radius:8px;margin-bottom:8px}
+.plan-verdict.match{background:rgba(34,197,94,.15);color:#4ade80}
+.plan-verdict.partial{background:rgba(234,179,8,.15);color:#facc15}
+.plan-verdict.no{background:rgba(239,68,68,.15);color:#f87171}
+.ai-badge{font-size:.78em;padding:1px 6px;border-radius:999px;white-space:nowrap;background:rgba(255,255,255,.06)}
+.ai-badge.match{color:#4ade80}.ai-badge.partial{color:#facc15}.ai-badge.no{color:#f87171}
+#sdText{width:100%;box-sizing:border-box}

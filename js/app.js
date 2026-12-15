@@ -534,6 +534,7 @@
       <div class="cv-body" id="cvBody"></div>
       <div class="cv-note muted small">ราคาจาก StoneX (อาจต่างจาก Exness เล็กน้อย) · อินดิเคเตอร์ส่วนตัว กด "TV ↗"</div>`;
     v.classList.remove('hidden');
+    document.documentElement.classList.add('chart-on'); // กันดึงจอลงแล้วรีโหลดแอป (ฟอร์มที่กรอกค้างจะหาย)
     history.pushState({ modal: 1, chart: 1 }, '');
     mountChart();
   }
@@ -561,6 +562,7 @@
     if (!chartOpen()) return;
     const v = $('#chartView');
     v.classList.add('hidden'); v.innerHTML = ''; // ลบ iframe ทิ้ง → หยุดโหลดราคา/ใช้เน็ต
+    document.documentElement.classList.remove('chart-on');
     if (!fromPop && history.state && history.state.chart) goBack();
   }
 
@@ -1517,7 +1519,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.41</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.42</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้

@@ -551,6 +551,8 @@ body.has-na .topbar { top: 64px; }
 
 /* v2.40: 📈 กราฟเต็มจอ (อยู่เหนือฟอร์ม แต่ใต้หน้าล็อก PIN) */
 .chart-btn { font-size: 18px; flex: none; }
+html.chart-on, html.chart-on body { overscroll-behavior: none; } /* ปิด pull-to-refresh ระหว่างเปิดกราฟ */
+.chartv { overscroll-behavior: contain; }
 .chartv { position: fixed; inset: 0; z-index: 72; background: var(--bg); display: flex; flex-direction: column; }
 .cv-top { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; padding: calc(env(safe-area-inset-top) + 6px) 8px 6px; border-bottom: 1px solid var(--line); }
 .cv-title { white-space: nowrap; }

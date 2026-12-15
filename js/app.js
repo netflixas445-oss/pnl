@@ -1467,7 +1467,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.38</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.39</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -2470,14 +2470,20 @@
   // =====================================================================
   const MERGE_MIN = 30; // เวลาห่างกันได้ไม่เกิน (นาที)
   const tMin = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t.time || ''); return m ? +m[1] * 60 + +m[2] : null; };
-  const mGap = (a, b) => { const x = tMin(a), y = tMin(b); return x == null || y == null ? null : Math.abs(x - y); };
-  // ออเดอร์ MT5 ที่น่าจะเป็นตัวเดียวกับ m: คู่เงิน + ฝั่ง + วันเดียวกัน · เวลาห่างไม่เกิน 30 นาที (ถ้ามีเวลาทั้งคู่) · ใกล้สุดก่อน
+  // นาทีนับจากวันที่+เวลา → เทียบข้ามเที่ยงคืนได้ (เช่น จด 23:55 แต่ MT5 เปิด 00:05 ของวันถัดไป)
+  const tAbs = t => { const n = tMin(t), d = Date.parse(t.date + 'T00:00:00Z'); return n == null || !Number.isFinite(d) ? null : d / 60000 + n; };
+  const mGap = (a, b) => { const x = tAbs(a), y = tAbs(b); return x == null || y == null ? null : Math.abs(x - y); };
+  const lotMiss = (m, x) => (m.lot != null && x.lot != null && Math.abs(m.lot - x.lot) > 1e-9 ? 1 : 0);
+  // ออเดอร์ MT5 ที่น่าจะเป็นตัวเดียวกับ m: คู่เงิน + ฝั่งเดียวกัน · มีเวลาทั้งคู่ → ห่างไม่เกิน 30 นาที / ไม่มีเวลา → วันเดียวกัน · ใกล้สุดก่อน
   function mergeCands(m, pool = S.trades) {
     if (!m || m.mt5Id) return [];
-    return pool.filter(x => x.mt5Id && x.id !== m.id && x.symbol === m.symbol && x.side === m.side && x.date === m.date
-        && (mGap(m, x) == null || mGap(m, x) <= MERGE_MIN))
+    return pool.filter(x => {
+      if (!x.mt5Id || x.id === m.id || x.symbol !== m.symbol || x.side !== m.side) return false;
+      const g = mGap(m, x);
+      return g != null ? g <= MERGE_MIN : x.date === m.date;
+    })
       .sort((a, b) => (mGap(m, a) ?? 9999) - (mGap(m, b) ?? 9999)
-        || (a.lot === m.lot ? 0 : 1) - (b.lot === m.lot ? 0 : 1));
+        || lotMiss(m, a) - lotMiss(m, b));
   }
   function mergeRec(m, x) {
     const join = (a, b) => [a, b].map(v => String(v || '').trim()).filter(Boolean).filter((v, i, arr) => arr.indexOf(v) === i).join('\n');
@@ -2507,7 +2513,7 @@
     const m = S.trades.find(t => t.id === id);
     if (!m) return toast('ไม่พบออเดอร์');
     const c = mergeCands(m);
-    if (!c.length) return toast(`ไม่พบออเดอร์ MT5 ที่ตรงกัน (${m.symbol} ${m.side.toUpperCase()} วันเดียวกัน เวลาห่างไม่เกิน ${MERGE_MIN} นาที) — นำเข้า MT5 ก่อน`, 5000);
+    if (!c.length) return toast(`ไม่พบออเดอร์ MT5 ที่ตรงกัน (${esc(m.symbol)} ${m.side.toUpperCase()} เวลาห่างไม่เกิน ${MERGE_MIN} นาที) — นำเข้า MT5 ก่อน`, 5000);
     openModal(`<h2>🔗 รวมกับออเดอร์ MT5</h2>
       <p class="small">ออเดอร์ที่จดเอง: <b>${esc(m.symbol)} ${m.side.toUpperCase()}</b> ${fmtDate(m.date)} ${m.time || ''}<br><span class="muted">จะย้าย: ${mergeInfo(m)}</span></p>
       <p class="muted small">เลือกออเดอร์ MT5 ที่เป็นตัวเดียวกัน — ราคา / lot / กำไร / เวลา ใช้ของ MT5 · ตัวที่จดเองจะถูกลบหลังรวม (รูปไม่หาย)</p>
@@ -2535,7 +2541,7 @@
       const c = mergeCands(m, pool);
       c.forEach(x => { const g = mGap(m, x); if (g != null || c.length === 1) all.push({ m, x, g: g ?? 9999 }); });
     });
-    all.sort((a, b) => a.g - b.g);
+    all.sort((a, b) => a.g - b.g || lotMiss(a.m, a.x) - lotMiss(b.m, b.x));
     const usedM = new Set(), usedX = new Set(), out = [];
     for (const p of all) if (!usedM.has(p.m.id) && !usedX.has(p.x.id)) { usedM.add(p.m.id); usedX.add(p.x.id); out.push(p); }
     return out.sort((a, b) => byDateDesc(a.x, b.x));
@@ -2543,7 +2549,7 @@
   function openAutoMerge(pairs) {
     mergePairs = pairs;
     openModal(`<h2>🔗 พบออเดอร์ที่จดเองตรงกับ MT5</h2>
-      <p class="muted small">${pairs.length} คู่ น่าจะเป็นออเดอร์เดียวกัน (คู่เงิน + ฝั่ง + วันเดียวกัน เวลาห่างไม่เกิน ${MERGE_MIN} นาที) — ติ๊กคู่ที่ต้องการรวม
+      <p class="muted small">${pairs.length} คู่ น่าจะเป็นออเดอร์เดียวกัน (คู่เงิน + ฝั่งเดียวกัน เวลาห่างไม่เกิน ${MERGE_MIN} นาที) — ติ๊กคู่ที่ต้องการรวม
         · ใช้ราคา/lot/กำไร/เวลาของ MT5 + ย้าย Setup/รูป/บันทึก/Checklist/เหตุผลที่ปิดจากตัวที่จดเอง · ตัวที่จดเองจะถูกลบ (รูปไม่หาย)</p>
       <div class="ck-list">${pairs.map((p, i) => `<label class="ck-item merge-pair"><input type="checkbox" data-mp="${i}" checked>
         <span><b>${esc(p.m.symbol)} ${p.m.side.toUpperCase()}</b> ${fmtShort(p.m.date)} · จดเอง ${p.m.time || '-'}${p.m.kind === 'test' ? ' 🧪' : ''} <small class="muted">(${mergeInfo(p.m)})</small><br>

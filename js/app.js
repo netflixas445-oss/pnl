@@ -1070,6 +1070,7 @@
           ${t.result === 'manual' ? (t.closeWhy
             ? `<span class="why ${t.closeWhy.plan ? 'ok' : 'off'}" data-act="why-open" data-id="${esc(t.id)}" title="${esc(t.closeWhy.plan ? t.closeWhy.t : 'ปิดนอกแผน')}">${t.closeWhy.plan ? '🚪 ตามแผน' : '⚠️ นอกแผน'}</span>`
             : `<span class="why ask" data-act="why-open" data-id="${esc(t.id)}">🚪 ปิดเพราะ?</span>`) : ''}
+          ${!t.mt5Id && mergeCands(t).length ? `<span class="why merge" data-act="merge-open" data-id="${esc(t.id)}">🔗 รวมกับ MT5</span>` : ''}
           ${t.time ? `<span>🕐 ${t.time}</span>` : ''}
           ${t.commission ? `<span>คอม -${fmtMoney(t.commission, t.currency)}</span>` : ''}
           ${t.swap ? `<span>swap <span class="${cls(t.swap)}">${fmtMoney(t.swap, t.currency, true)}</span></span>` : ''}
@@ -1466,7 +1467,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.37</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.38</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -1690,6 +1691,8 @@
         ${linkField(e.link)}
         ${imgSection()}
         <div id="aiImgSlot"></div>
+        ${entry && !entry.mt5Id && mergeCands(entry).length ? `<div class="alert info small merge-hint">🔗 พบออเดอร์ MT5 ที่น่าจะเป็นตัวเดียวกัน
+          <button type="button" class="btn small" data-act="merge-open" data-id="${esc(entry.id)}">รวมกับ MT5</button><br><span class="muted">(ใช้ข้อมูลที่บันทึกไว้แล้ว — ถ้าแก้ฟอร์มนี้อยู่ กดบันทึกก่อน)</span></div>` : ''}
         ${formActions(entry ? 'del-trade' : '')}
       </form>`);
     initImgs(e.imageIds);
@@ -2456,6 +2459,111 @@
     if (f.elements.doDaily.checked) parts.push(`รายวัน ${b.daily.length - b.updatedDays.length} วัน${b.updatedDays.length ? ` (อัปเดต ${b.updatedDays.length})` : ''}`);
     if (f.elements.doCash.checked) parts.push(`ฝาก/ถอน ${b.cash.length}`);
     finish(`นำเข้าแล้ว: ${parts.join(', ')} ✓`);
+    // v2.38: มีออเดอร์ที่จดเองตรงกับออเดอร์ที่เพิ่งนำเข้า → เสนอรวม
+    const pairs = f.elements.doTrades.checked && b.trades.length ? autoPairs(b.trades) : [];
+    if (pairs.length) setTimeout(() => openAutoMerge(pairs), 400);
+  }
+
+  // =====================================================================
+  //  v2.38: 🔗 รวมออเดอร์ที่จดเอง เข้ากับออเดอร์ MT5 ตัวเดียวกัน
+  //  ยึด MT5 เป็นหลัก (ราคา/lot/กำไร/เวลา) + ย้าย Setup · รูป · บันทึก · ลิงก์ · Checklist · เหตุผลที่ปิด มาจากตัวที่จดเอง
+  // =====================================================================
+  const MERGE_MIN = 30; // เวลาห่างกันได้ไม่เกิน (นาที)
+  const tMin = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t.time || ''); return m ? +m[1] * 60 + +m[2] : null; };
+  const mGap = (a, b) => { const x = tMin(a), y = tMin(b); return x == null || y == null ? null : Math.abs(x - y); };
+  // ออเดอร์ MT5 ที่น่าจะเป็นตัวเดียวกับ m: คู่เงิน + ฝั่ง + วันเดียวกัน · เวลาห่างไม่เกิน 30 นาที (ถ้ามีเวลาทั้งคู่) · ใกล้สุดก่อน
+  function mergeCands(m, pool = S.trades) {
+    if (!m || m.mt5Id) return [];
+    return pool.filter(x => x.mt5Id && x.id !== m.id && x.symbol === m.symbol && x.side === m.side && x.date === m.date
+        && (mGap(m, x) == null || mGap(m, x) <= MERGE_MIN))
+      .sort((a, b) => (mGap(m, a) ?? 9999) - (mGap(m, b) ?? 9999)
+        || (a.lot === m.lot ? 0 : 1) - (b.lot === m.lot ? 0 : 1));
+  }
+  function mergeRec(m, x) {
+    const join = (a, b) => [a, b].map(v => String(v || '').trim()).filter(Boolean).filter((v, i, arr) => arr.indexOf(v) === i).join('\n');
+    return cleanTrade({
+      ...x, kind: 'real',
+      setups: sortSetups([...new Set([...x.setups, ...m.setups])]),
+      imageIds: [...new Set([...x.imageIds, ...m.imageIds])],
+      note: join(x.note, m.note),
+      link: x.link || m.link || '',
+      checks: m.checks.length ? m.checks : x.checks,
+      closeWhy: m.closeWhy || x.closeWhy || null, // cleanTrade เก็บไว้เฉพาะผล "ปิดเอง"
+      updatedAt: Date.now(),
+    });
+  }
+  // บันทึกออเดอร์ที่รวมแล้วก่อน แล้วค่อยลบตัวที่จดเอง (ถ้าล้มกลางทาง ข้อมูลไม่หาย แค่ยังมี 2 ตัว) · ไม่ลบรูป เพราะย้ายไปอยู่กับตัว MT5
+  async function doMerge(m, x) {
+    const rec = mergeRec(m, x);
+    if (!rec) throw new Error('ข้อมูลไม่ถูกต้อง');
+    await store.put('trades', rec); upsert(S.trades, rec);
+    await store.remove('trades', m.id); S.trades = S.trades.filter(t => t.id !== m.id);
+    return rec;
+  }
+  const mergeInfo = m => [m.setups.length ? `Setup ${m.setups.length}` : '', m.imageIds.length ? `รูป ${m.imageIds.length}` : '',
+    m.note ? 'บันทึก' : '', m.checks.length ? 'Checklist' : '', m.closeWhy ? 'เหตุผลที่ปิด' : ''].filter(Boolean).join(' · ') || 'ไม่มีข้อมูลเพิ่ม';
+  const mt5Line = x => `🕐 ${x.time || '-'} · lot ${x.lot != null ? fmtNum(x.lot, 2) : '-'} · ${x.pnl != null ? fmtMoney(tradeNet(x), x.currency, true) : '-'} · ${RESULT_LABEL[x.result] || '-'}`;
+  function openMerge(id) {
+    const m = S.trades.find(t => t.id === id);
+    if (!m) return toast('ไม่พบออเดอร์');
+    const c = mergeCands(m);
+    if (!c.length) return toast(`ไม่พบออเดอร์ MT5 ที่ตรงกัน (${m.symbol} ${m.side.toUpperCase()} วันเดียวกัน เวลาห่างไม่เกิน ${MERGE_MIN} นาที) — นำเข้า MT5 ก่อน`, 5000);
+    openModal(`<h2>🔗 รวมกับออเดอร์ MT5</h2>
+      <p class="small">ออเดอร์ที่จดเอง: <b>${esc(m.symbol)} ${m.side.toUpperCase()}</b> ${fmtDate(m.date)} ${m.time || ''}<br><span class="muted">จะย้าย: ${mergeInfo(m)}</span></p>
+      <p class="muted small">เลือกออเดอร์ MT5 ที่เป็นตัวเดียวกัน — ราคา / lot / กำไร / เวลา ใช้ของ MT5 · ตัวที่จดเองจะถูกลบหลังรวม (รูปไม่หาย)</p>
+      <div class="menu-list">${c.map(x => {
+        const g = mGap(m, x);
+        return `<button class="menu-btn" data-act="merge-pick" data-id="${esc(m.id)}" data-x="${esc(x.id)}"><span>📄</span><div><b>${mt5Line(x)}</b><small>${g != null ? `ห่าง ${g} นาที` : 'ไม่มีเวลาให้เทียบ'}${x.setups.length || x.imageIds.length ? ' · มี Setup/รูปอยู่แล้ว (จะรวมกัน)' : ''}</small></div></button>`;
+      }).join('')}</div>
+      <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ยกเลิก</button></div>`);
+  }
+  async function pickMerge(btn, id, xid) {
+    const m = S.trades.find(t => t.id === id), x = S.trades.find(t => t.id === xid);
+    if (!m || !x) { toast('ไม่พบออเดอร์'); closeModal(); return; }
+    const lost = m.closeWhy && x.result !== 'manual';
+    if (!(await confirmBox(`รวมออเดอร์ที่จดเอง (${fmtShort(m.date)} ${m.time || ''}) เข้ากับ MT5 (${x.time || '-'} · ${x.pnl != null ? fmtMoney(tradeNet(x), x.currency, true) : '-'})? ย้าย: ${mergeInfo(m)} · ตัวที่จดเองจะถูกลบ${lost ? ` · ⚠️ ผลของ MT5 คือ "${RESULT_LABEL[x.result] || '-'}" จึงไม่เก็บเหตุผลที่ปิด` : ''} (ย้อนกลับไม่ได้)`, 'รวม'))) return;
+    const ok = await runBusy(null, '', () => doMerge(m, x));
+    if (ok) finish('รวมออเดอร์แล้ว ✓');
+  }
+  // หลังนำเข้า MT5: จับคู่ออเดอร์ที่จดเองกับออเดอร์ที่เพิ่งนำเข้า (ตัวละ 1 คู่ · ใกล้สุดก่อน)
+  // ไม่มีเวลาให้เทียบ → จับเฉพาะเมื่อวันนั้นมีตัวเลือกเดียว (กันจับผิดตัว)
+  let mergePairs = [];
+  function autoPairs(fresh) {
+    const freshIds = new Set(fresh.map(t => t.id)), pool = S.trades.filter(t => freshIds.has(t.id));
+    const all = [];
+    S.trades.filter(t => !t.mt5Id).forEach(m => {
+      const c = mergeCands(m, pool);
+      c.forEach(x => { const g = mGap(m, x); if (g != null || c.length === 1) all.push({ m, x, g: g ?? 9999 }); });
+    });
+    all.sort((a, b) => a.g - b.g);
+    const usedM = new Set(), usedX = new Set(), out = [];
+    for (const p of all) if (!usedM.has(p.m.id) && !usedX.has(p.x.id)) { usedM.add(p.m.id); usedX.add(p.x.id); out.push(p); }
+    return out.sort((a, b) => byDateDesc(a.x, b.x));
+  }
+  function openAutoMerge(pairs) {
+    mergePairs = pairs;
+    openModal(`<h2>🔗 พบออเดอร์ที่จดเองตรงกับ MT5</h2>
+      <p class="muted small">${pairs.length} คู่ น่าจะเป็นออเดอร์เดียวกัน (คู่เงิน + ฝั่ง + วันเดียวกัน เวลาห่างไม่เกิน ${MERGE_MIN} นาที) — ติ๊กคู่ที่ต้องการรวม
+        · ใช้ราคา/lot/กำไร/เวลาของ MT5 + ย้าย Setup/รูป/บันทึก/Checklist/เหตุผลที่ปิดจากตัวที่จดเอง · ตัวที่จดเองจะถูกลบ (รูปไม่หาย)</p>
+      <div class="ck-list">${pairs.map((p, i) => `<label class="ck-item merge-pair"><input type="checkbox" data-mp="${i}" checked>
+        <span><b>${esc(p.m.symbol)} ${p.m.side.toUpperCase()}</b> ${fmtShort(p.m.date)} · จดเอง ${p.m.time || '-'}${p.m.kind === 'test' ? ' 🧪' : ''} <small class="muted">(${mergeInfo(p.m)})</small><br>
+        ↳ MT5 ${mt5Line(p.x)}${p.g < 9999 ? ` <small class="muted">· ห่าง ${p.g} นาที</small>` : ''}${p.m.closeWhy && p.x.result !== 'manual' ? ' <small class="neg">· ไม่เก็บเหตุผลที่ปิด (ผลไม่ใช่ปิดเอง)</small>' : ''}</span></label>`).join('')}</div>
+      <p class="muted small">รวมแล้วย้อนกลับไม่ได้ · ไม่แน่ใจคู่ไหน เอาติ๊กออกก่อน แล้วค่อยรวมทีหลังจากปุ่ม "🔗 รวมกับ MT5" บนการ์ด</p>
+      <div class="actions"><span class="grow"></span><button class="btn" data-act="close">ข้าม</button><button class="btn primary" data-act="merge-auto">รวมที่เลือก</button></div>`);
+  }
+  async function runAutoMerge(btn) {
+    const sel = $$('[data-mp]').filter(c => c.checked).map(c => mergePairs[+c.dataset.mp]).filter(Boolean);
+    if (!sel.length) return toast('ยังไม่ได้เลือกคู่ไหน');
+    let n = 0;
+    const ok = await runBusy(btn, 'กำลังรวม...', async () => {
+      for (const p of sel) {
+        const m = S.trades.find(t => t.id === p.m.id), x = S.trades.find(t => t.id === p.x.id);
+        if (m && x) { await doMerge(m, x); n++; }
+      }
+    });
+    mergePairs = [];
+    if (ok) finish(`รวมแล้ว ${n} ออเดอร์ ✓`);
+    else if (n) { closeModal(); render(); toast(`รวมได้ ${n} ออเดอร์ ที่เหลือเกิดข้อผิดพลาด — ลองใหม่จากปุ่มบนการ์ด`, 5000); }
   }
 
   // =====================================================================
@@ -4006,6 +4114,9 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
 
       // --- delete ---
       case 'del-pnl': deleteRecord(t, 'pnl', 'pnlForm', 'ลบรายการนี้และรูปที่แนบ?'); break;
+      case 'merge-open': openMerge(id); break;
+      case 'merge-pick': pickMerge(t, id, t.dataset.x); break;
+      case 'merge-auto': runAutoMerge(t); break;
       case 'del-trade': deleteRecord(t, 'trades', 'tradeForm', 'ลบออเดอร์นี้และรูปที่แนบ?'); break;
       case 'del-cash': deleteRecord(t, 'cash', 'cashForm', 'ลบรายการฝาก/ถอนนี้?'); break;
       case 'del-acc': deleteAccount(t); break;

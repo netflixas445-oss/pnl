@@ -542,3 +542,9 @@ body.has-na .topbar { top: 64px; }
 .card.fold:not(.open) { padding-top: 12px; padding-bottom: 12px; margin-bottom: 8px; }
 .card.fold:not(.open) > .fold-body { display: none; }
 .card.fold.open > .fold-body { margin-top: 10px; }
+
+/* v2.38: รวมออเดอร์กับ MT5 */
+.why.merge { color: #7cc4ff; border-color: rgba(124, 196, 255, .55); border-style: dashed; }
+.merge-hint { margin: 10px 0; }
+.merge-hint .btn { margin-left: 6px; }
+.merge-pair span { line-height: 1.5; }

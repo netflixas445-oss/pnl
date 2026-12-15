@@ -770,7 +770,8 @@
   // =====================================================================
   function dayGuard() {
     const d = today();
-    const list = S.trades.filter(t => inAcc(t) && t.date === d).sort(byTime);
+    // ตัวที่จดเองแต่มีคู่ MT5 ที่ยังไม่ได้รวม = ออเดอร์เดียวกัน → นับครั้งเดียว (ใช้ตัว MT5)
+    const list = S.trades.filter(t => inAcc(t) && t.date === d && (t.mt5Id || !mergeCands(t).length)).sort(byTime);
     let streak = 0;
     for (let i = list.length - 1; i >= 0; i--) {
       const o = tradeOutcome(list[i]);
@@ -848,7 +849,8 @@
   //  v2.43: ④ "ทิ้งไว้บนโต๊ะ" — ออเดอร์ปิดเองที่ตั้ง TP ไว้ ถ้าถือถึง TP จะได้เพิ่มเท่าไหร่ (สมมติ)
   // =====================================================================
   function leftTable(man) {
-    const rows = man.filter(t => plannedRR(t) != null && tradeR(t) != null);
+    // TP ต้องอยู่ฝั่งกำไร (BUY: TP > จุดเข้า · SELL: TP < จุดเข้า) — กันพิมพ์ TP ผิดฝั่งแล้วได้ตัวเลขเพี้ยน
+    const rows = man.filter(t => plannedRR(t) != null && tradeR(t) != null && (t.side === 'buy' ? t.tp > t.entry : t.tp < t.entry));
     if (!rows.length) return '';
     const usdLeft = t => {
       const c = contractOf(t.symbol);
@@ -1690,7 +1692,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.43</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.44</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้

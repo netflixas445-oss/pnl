@@ -274,7 +274,8 @@
   }
   const histSummary = d => [`Setup ${(d.setups || []).length}`, `Checklist ${(d.checklist || []).length}`, `ชุดโปรด ${(d.setupFavs || []).length}`].join(' · ');
   const HIST_NAMES = { setups: 'Setup', setupGroups: 'กลุ่ม Setup', sgMulti: 'โหมดเลือกกลุ่ม', setupFavs: 'ชุดโปรด', setupDesc: 'คำอธิบาย Setup', checklist: 'Checklist', exitRules: 'กติกาปิดก่อน TP', lossLimit: 'ลิมิตขาดทุน', target: 'เป้าหมาย', contracts: 'ขนาดสัญญา' };
-  const histDiff = d => HIST_FIELDS.filter(k => JSON.stringify(d[k] ?? null) !== JSON.stringify(S.settings[k] ?? null)).map(k => HIST_NAMES[k]);
+  // ฟิลด์ที่ไม่มีในรายการประวัติ (บันทึกก่อนมีฟิลด์นั้น) = ไม่เปลี่ยน · กู้คืนก็ไม่แตะฟิลด์นั้น
+  const histDiff = d => HIST_FIELDS.filter(k => d[k] !== undefined && JSON.stringify(d[k] ?? null) !== JSON.stringify(S.settings[k] ?? null)).map(k => HIST_NAMES[k]);
   function histHtml() {
     const h = histLoad();
     const fmt = ts => { const d = new Date(ts); return `${d.getDate()}/${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -1706,7 +1707,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.45</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.46</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -2322,7 +2323,7 @@
       closeDate: old ? old.closeDate : undefined, closeTime: old ? old.closeTime : undefined, // วันที่ปิดจาก MT5 ต้องไม่หายเมื่อแก้ไข
       note: String(fd.get('note') || '').trim(), link, imageIds: imgs.map(i => i.id),
       mt5Id: old ? old.mt5Id : undefined, // เก็บเลข Position จาก MT5 ไว้ (กันนำเข้าซ้ำ)
-      aiPlan: planRes || (old ? old.aiPlan : undefined), // ผลเช็คแผนกับ AI ล่าสุดของฟอร์มนี้
+      aiPlan: (planRes && fd.get('side') === planSide ? planRes : null) || (old ? old.aiPlan : undefined), // ผลเช็คแผนกับ AI ล่าสุดของฟอร์มนี้ (ถ้าสลับ BUY/SELL หลังเช็ค ไม่ใช้ผลนั้น)
       createdAt: old ? old.createdAt : Date.now(), updatedAt: Date.now(),
     });
     if (!rec) return toast('ข้อมูลไม่ถูกต้อง');
@@ -3159,6 +3160,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   // =====================================================================
   let planRes = null;  // ผลเช็คของฟอร์มที่เปิดอยู่ (บันทึกติดออเดอร์ตอนกดบันทึก)
   let planPick = [];   // Setup ที่ AI จับคู่ได้ (ปุ่ม "ใช้ Setup นี้")
+  let planSide = '';   // ฝั่งที่ใช้ตอนเช็ค
   const PLAN_SYSTEM = `คุณคือผู้ช่วยตรวจแผนเทรด "ก่อนเข้า" ของเทรดเดอร์รายย่อยคนหนึ่ง (เทรด XAUUSD เป็นหลัก บัญชี Exness Standard หน่วย USD เวลาไทย)
 หน้าที่: ดูรูปกราฟที่เขาแคปมา + แผนที่กรอก แล้วเทียบกับ "กฎของเขาเอง" (คำอธิบาย Setup และ Checklist) ว่าแผนนี้เข้ากับ Setup ไหน ผ่านข้อไหน และมีจุดเสี่ยงอะไรที่มองเห็นได้
 - อ้างเฉพาะสิ่งที่เห็นในรูปจริง (โครงสร้าง, BOS/CHoCH, OB, FVG, โซน, Liquidity, ระยะ SL/TP เทียบโครงสร้าง) ถ้ารูปไม่ชัด TF ไม่พอ หรือไม่เห็นจุดเข้า ให้บอกตรงๆ ห้ามเดา
@@ -3235,12 +3237,12 @@ ${news || 'ไม่มีข้อมูลข่าวในช่วงนี
 ## สถิติจริงของแต่ละ Setup ในบัญชีผู้ใช้
 ${stats || 'ยังไม่มีข้อมูล'}`;
   }
-  const PLAN_RE = /\n?\s*RESULT:\s*(\{[^\n]*\})\s*$/;
-  const planShow = txt => txt.replace(/\n?\s*RESULT:[\s\S]*$/, '').trimEnd();
+  const planShow = txt => txt.replace(/\n?[ \t>*`]*RESULT:[\s\S]*$/, '').replace(/\n?```\s*$/, '').trimEnd();
   function parsePlan(txt) {
-    const m = PLAN_RE.exec(txt.trimEnd()); if (!m) return null;
+    const i = txt.lastIndexOf('RESULT:'); if (i < 0) return null;
+    const m = /\{[^\n]*\}/.exec(txt.slice(i)); if (!m) return null;
     try {
-      const j = JSON.parse(m[1]);
+      const j = JSON.parse(m[0]);
       if (!AIP[j.verdict]) return null;
       const lower = new Map(S.settings.setups.map(x => [x.toLowerCase(), x]));
       const ss = (Array.isArray(j.setups) ? j.setups : []).map(x => lower.get(String(x).trim().toLowerCase())).filter(Boolean);
@@ -3253,7 +3255,7 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
     const cfg = aiCfg();
     if (!cfg.key) return toast('ยังไม่ได้ใส่ API Key — ตั้งค่า → 🤖 AI โค้ช (บันทึกฟอร์มนี้ก่อนออกไป)', 5000);
     if (formImgs.some(i => i.loading)) return toast('รอโหลดรูปสักครู่');
-    const imgs = formImgs.filter(i => i.data).slice(-3);
+    const allImgs = formImgs.filter(i => i.data), imgs = allImgs.slice(-3);
     if (!imgs.length) return toast('แนบรูปกราฟก่อน — กด 📈 ดูกราฟ แคปหน้าจอ แล้ว "+ เพิ่มรูป" (แนะนำ 2 รูป: TF ใหญ่ + TF เข้า)', 5000);
     const p = readPlan(f);
     if (p.entry == null || p.sl == null) return toast('ใส่จุดเข้าและ SL ก่อน');
@@ -3265,7 +3267,7 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
     const token = formToken, out = $('#planOut'), meta = $('#planMeta');
     const live = () => token === formToken && $('#planOut');
     out.classList.remove('hidden');
-    out.innerHTML = '<div class="ai-wait">⏳ AI กำลังดูกราฟและเทียบกับกฎของคุณ... (ประมาณ 10–40 วินาที)</div>';
+    out.innerHTML = `<div class="ai-wait">⏳ AI กำลังดูกราฟ ${imgs.length} รูป${allImgs.length > imgs.length ? ` (${imgs.length} รูปล่าสุดจาก ${allImgs.length})` : ''} และเทียบกับกฎของคุณ... (ประมาณ 10–40 วินาที)</div>`;
     meta.textContent = ''; btn.disabled = true; btn.textContent = '⏳ กำลังเช็ค...';
     aiRunning = true;
     let A = null, text = '', last = 0, wake = null;
@@ -3297,7 +3299,7 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
       };
       try { await store.put('reports', rep); if (S.reportsLoaded) upsert(S.reports, rep); } catch (e2) { console.warn('save plan report', e2); }
       if (!live()) { toast(`เช็คแผนเสร็จ${res ? ': ' + AIP[res.v] : ''} — ดูได้ที่แท็บ 🤖 AI`, 5000); return; }
-      planRes = res ? { v: res.v, s: res.s, at: Date.now(), rid: rep.id } : null;
+      planRes = res ? { v: res.v, s: res.s, at: Date.now(), rid: rep.id } : null; planSide = p.side;
       planPick = res ? res.s : [];
       const cur = new Set($$('#setupChips .chip.on', f).map(b => b.dataset.v));
       const need = planPick.filter(x => !cur.has(x) && $$('#setupChips .chip', f).some(b => b.dataset.v === x));
@@ -4155,17 +4157,20 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         }
       }
       if (data.settings && Array.isArray(data.settings.checklist) && !S.settings.checklist.length) {
-        applyMeta({ checklist: data.settings.checklist }); saveSettings();
+        applyMeta({ checklist: data.settings.checklist }); await saveSettings(); // รอเขียนเสร็จก่อน loadLocal อ่านกลับ
       }
       if (data.settings && Array.isArray(data.settings.exitRules) && JSON.stringify(S.settings.exitRules) === JSON.stringify(DEFAULT_EXIT_RULES)) {
-        applyMeta({ exitRules: data.settings.exitRules }); saveSettings();
+        applyMeta({ exitRules: data.settings.exitRules }); await saveSettings();
       }
       if (data.settings && Array.isArray(data.settings.setups)) {
         S.settings.setups = [...new Set([...S.settings.setups, ...data.settings.setups.map(s => String(s).trim().slice(0, 40)).filter(Boolean)])].slice(0, 50);
         if (data.settings.setupGroups && typeof data.settings.setupGroups === 'object') S.settings.setupGroups = { ...cleanSetupGroups(data.settings.setupGroups), ...S.settings.setupGroups };
         if (data.settings.sgMulti && typeof data.settings.sgMulti === 'object' && !Object.keys(S.settings.sgMulti).length) applyMeta({ sgMulti: data.settings.sgMulti });
         if (Array.isArray(data.settings.setupFavs) && !S.settings.setupFavs.length) S.settings.setupFavs = cleanFavs(data.settings.setupFavs);
-        saveSettings();
+        if (data.settings.setupDesc && typeof data.settings.setupDesc === 'object' && !Array.isArray(data.settings.setupDesc)) {
+          S.settings.setupDesc = { ...cleanSetupDesc(data.settings.setupDesc), ...S.settings.setupDesc }; // ของในเครื่องชนะ
+        }
+        await saveSettings();
       }
       if (store.mode === 'local') await loadLocal();
       else { for (const col of ['accounts', 'pnl', 'cash', 'trades']) for (const r of rows[col]) upsert(S[col], r); render(); }

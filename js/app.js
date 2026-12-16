@@ -1707,7 +1707,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.46</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.47</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -1939,7 +1939,7 @@
           <button type="button" class="btn small" data-act="merge-open" data-id="${esc(entry.id)}">รวมกับ MT5</button><br><span class="muted">(ใช้ข้อมูลที่บันทึกไว้แล้ว — ถ้าแก้ฟอร์มนี้อยู่ กดบันทึกก่อน)</span></div>` : ''}
         ${formActions(entry ? 'del-trade' : '')}
       </form>`);
-    planRes = null;
+    planRes = null; planCk = null; planPick = [];
     initImgs(e.imageIds);
     updateRR();
   }
@@ -3161,6 +3161,7 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
   let planRes = null;  // ผลเช็คของฟอร์มที่เปิดอยู่ (บันทึกติดออเดอร์ตอนกดบันทึก)
   let planPick = [];   // Setup ที่ AI จับคู่ได้ (ปุ่ม "ใช้ Setup นี้")
   let planSide = '';   // ฝั่งที่ใช้ตอนเช็ค
+  let planCk = null;   // { pass:[เลขข้อ], fail:[], texts:[ข้อความ ณ ตอนเช็ค] } ผล Checklist จาก AI
   const PLAN_SYSTEM = `คุณคือผู้ช่วยตรวจแผนเทรด "ก่อนเข้า" ของเทรดเดอร์รายย่อยคนหนึ่ง (เทรด XAUUSD เป็นหลัก บัญชี Exness Standard หน่วย USD เวลาไทย)
 หน้าที่: ดูรูปกราฟที่เขาแคปมา + แผนที่กรอก แล้วเทียบกับ "กฎของเขาเอง" (คำอธิบาย Setup และ Checklist) ว่าแผนนี้เข้ากับ Setup ไหน ผ่านข้อไหน และมีจุดเสี่ยงอะไรที่มองเห็นได้
 - อ้างเฉพาะสิ่งที่เห็นในรูปจริง (โครงสร้าง, BOS/CHoCH, OB, FVG, โซน, Liquidity, ระยะ SL/TP เทียบโครงสร้าง) ถ้ารูปไม่ชัด TF ไม่พอ หรือไม่เห็นจุดเข้า ให้บอกตรงๆ ห้ามเดา
@@ -3168,8 +3169,10 @@ ${detail.map(tradeLine).join('\n') || '-'}${testSection(tests)}`;
 - ถ้า Setup ไหนไม่มีคำอธิบาย ให้ตีความจากชื่อแบบระมัดระวัง และบอกว่าตีความจากชื่อ
 - ตอบภาษาไทย กระชับ (ไม่เกินประมาณ 350 คำ) Markdown ง่าย: ##, -, ** — ห้ามใช้ตาราง
 - โครงคำตอบ: ## สรุป (1–2 บรรทัด) / ## Setup ที่ตรง / ## Checklist / ## จุดเสี่ยงที่เห็น / ## ถ้าจะเข้า ควรรอดูอะไรเพิ่ม
+- ในหัวข้อ Checklist ให้ไล่ตามเลขข้อที่ให้มา ข้อละบรรทัด ✅ ผ่าน / ❌ ไม่ผ่าน / ⚠️ ไม่แน่ใจหรือดูจากรูปไม่ได้
 - บรรทัดสุดท้ายของคำตอบต้องเป็นบรรทัดเดียวตามรูปแบบนี้เป๊ะ (ระบบอ่านอัตโนมัติ ไม่ต้องอธิบาย):
-RESULT: {"verdict":"match|partial|no","setups":["ชื่อ Setup ตรงตามรายการของเขา"]}`;
+RESULT: {"verdict":"match|partial|no","setups":["ชื่อ Setup ตรงตามรายการของเขา"],"pass":[เลขข้อ Checklist ที่ผ่าน],"fail":[เลขข้อที่ไม่ผ่าน]}
+(ข้อที่ไม่แน่ใจ ไม่ต้องใส่ทั้ง pass และ fail · ถ้าไม่มี Checklist ให้ใส่ [] ทั้งสอง)`;
 
   function planBoxHtml(e) {
     const p = cleanAiPlan(e.aiPlan);
@@ -3211,7 +3214,7 @@ RESULT: {"verdict":"match|partial|no","setups":["ชื่อ Setup ตรงต
   function buildPlanText(p, nImg) {
     const rr = plannedRR(p), risk = p.lot != null ? (() => { const c = calcLot({ symbol: p.symbol, entry: p.entry, sl: p.sl, tp: p.tp, bal: balanceIn(), risk: 1, mode: 'usd' }); return c && !c.err && c.perLot ? round2(c.perLot * p.lot) : null; })() : null;
     const setups = S.settings.setups;
-    const ck = S.settings.checklist;
+    const ck = ckItems;
     const news = planNewsText(p.date, p.time);
     const stats = setupStatText();
     return `## งาน: เช็คแผนก่อนเข้าออเดอร์ (รูปกราฟที่แนบ ${nImg} รูป — ผู้ใช้แคปจาก TradingView ฟีด STONEXTRADING ใกล้เคียง Exness)
@@ -3225,7 +3228,7 @@ ${setups.map(s => `- ${s} — ${SG_PLAIN[setupGroupOf(s)]} — ${setupDescOf(s) 
 กลุ่ม ${SG_KEYS.filter(sgSingle).map(g => SG_PLAIN[g]).join(', ') || '-'} ปกติเลือกได้ 1 อัน
 
 ## Checklist ก่อนเข้าของผู้ใช้
-${ck.length ? ck.map((c, i) => `${i + 1}. ${c.text}${c.auto === 'rr' ? ` (RR ≥ ${c.rr})` : ''}`).join('\n') : 'ยังไม่ได้ตั้ง'}
+${ck.length ? ck.map((c, i) => `${i + 1}. ${c.t}${c.auto === 'rr' ? ` (ระบบเช็ค RR ≥ ${c.rr} ให้เอง)` : c.auto === 'limit' ? ' (ระบบเช็คลิมิตให้เอง)' : ''}`).join('\n') : 'ยังไม่ได้ตั้ง'}
 
 ## ความเสี่ยงวันนี้
 ${riskText()}
@@ -3246,7 +3249,9 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
       if (!AIP[j.verdict]) return null;
       const lower = new Map(S.settings.setups.map(x => [x.toLowerCase(), x]));
       const ss = (Array.isArray(j.setups) ? j.setups : []).map(x => lower.get(String(x).trim().toLowerCase())).filter(Boolean);
-      return { v: j.verdict, s: [...new Set(ss)].slice(0, 6) };
+      const nums = a => [...new Set((Array.isArray(a) ? a : []).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 30))];
+      const fail = nums(j.fail), pass = nums(j.pass).filter(n => !fail.includes(n)); // ขัดกันเอง → ถือว่าไม่ผ่าน
+      return { v: j.verdict, s: [...new Set(ss)].slice(0, 6), pass, fail };
     } catch { return null; }
   }
   async function aiPlanCheck(btn) {
@@ -3301,11 +3306,14 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
       if (!live()) { toast(`เช็คแผนเสร็จ${res ? ': ' + AIP[res.v] : ''} — ดูได้ที่แท็บ 🤖 AI`, 5000); return; }
       planRes = res ? { v: res.v, s: res.s, at: Date.now(), rid: rep.id } : null; planSide = p.side;
       planPick = res ? res.s : [];
+      planCk = res && ckItems.length ? { pass: res.pass, fail: res.fail, texts: ckItems.map(i => i.t) } : null;
       const cur = new Set($$('#setupChips .chip.on', f).map(b => b.dataset.v));
       const need = planPick.filter(x => !cur.has(x) && $$('#setupChips .chip', f).some(b => b.dataset.v === x));
+      const ckN = planCkTargets().length;
+      const what = [need.length ? `Setup: ${need.join(', ')}` : '', ckN ? `Checklist ${ckN} ข้อ` : ''].filter(Boolean).join(' · ');
       $('#planOut').innerHTML = (res ? `<div class="plan-verdict ${res.v}">${AIP[res.v]}${res.s.length ? ` · <b>${esc(res.s.join(', '))}</b>` : ''}</div>` : '')
         + mdToHtml(shown)
-        + (need.length ? `<button type="button" class="btn small" data-act="plan-apply">🎯 เลือก Setup ที่ AI จับคู่ (${esc(need.join(', '))})</button>` : '');
+        + (what ? `<button type="button" class="btn small" data-act="plan-apply">🎯 ใช้ผล AI (${esc(what)})</button>` : '');
       $('#planMeta').innerHTML = `✓ ${esc(msg.model)} · ~<b>$${cost.toFixed(3)}</b> (~฿${(cost * (S.settings.rate || 36)).toFixed(2)}) · ${res ? 'ผลนี้จะบันทึกติดออเดอร์เมื่อกด "บันทึก"' : 'อ่านผลสรุปไม่ได้ (ไม่บันทึกติดออเดอร์)'} · AI อาจอ่านกราฟผิด คุณเป็นคนตัดสินใจ`;
     } catch (err) {
       console.error(err);
@@ -3318,14 +3326,38 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
       if (token === formToken && btn.isConnected) { btn.disabled = false; btn.textContent = '🔁 เช็คใหม่'; }
     }
   }
+  // ข้อ Checklist ที่ปุ่ม "ใช้ผล AI" จะตั้งค่าให้: [{ i, ok }]
+  // ข้าม: ข้อที่ระบบติ๊กอัตโนมัติ (RR/ลิมิต), ข้อที่ผู้ใช้ติ๊กเองในฟอร์มนี้, ข้อที่ AI ไม่แน่ใจ, รายการที่เปลี่ยนไปหลังเช็ค
+  function planCkTargets() {
+    if (!planCk) return [];
+    const out = [];
+    ckItems.forEach((it, i) => {
+      if (it.auto || it.user || planCk.texts[i] !== it.t) return;
+      const n = i + 1, ok = planCk.pass.includes(n) ? true : planCk.fail.includes(n) ? false : null;
+      if (ok !== null) out.push({ i, ok });
+    });
+    return out;
+  }
   function planApply() {
     const f = $('#tradeForm'); if (!f) return;
+    let ns = 0;
     for (const v of planPick) {
       const b = $$('#setupChips .chip', f).find(x => x.dataset.v === v);
-      if (b && !b.classList.contains('on')) b.click();
+      if (b && !b.classList.contains('on')) { b.click(); ns++; }
+    }
+    const tg = planCkTargets();
+    if (tg.length) {
+      ckEnabled = true;
+      const on = $('#ckOn'); if (on) on.checked = true;
+      for (const { i, ok } of tg) {
+        const it = ckItems[i]; it.ok = ok; it.touched = true;
+        const cb = $(`[data-ck="${i}"]`, f); if (cb) cb.checked = ok;
+      }
+      updateRR();
     }
     const btn = $('[data-act="plan-apply"]', f); if (btn) btn.remove();
-    toast('เลือก Setup ตามที่ AI จับคู่แล้ว — ตรวจอีกครั้งก่อนบันทึก');
+    const pass = tg.filter(x => x.ok).length;
+    toast([ns ? `เลือก Setup ${ns} อัน` : '', tg.length ? `Checklist ติ๊ก ${pass} · ไม่ผ่าน ${tg.length - pass}` : ''].filter(Boolean).join(' · ') + ' — ตรวจอีกครั้งก่อนบันทึก', 4000);
   }
 
   function aiDay(d) {
@@ -4734,7 +4766,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     // ติ๊ก Checklist เอง → ข้อนั้นไม่ถูกติ๊กอัตโนมัติทับอีก
     if (e.target.dataset && e.target.dataset.ck !== undefined) {
       const it = ckItems[+e.target.dataset.ck];
-      if (it) { it.ok = e.target.checked; it.touched = true; }
+      if (it) { it.ok = e.target.checked; it.touched = true; it.user = true; }
       updateRR(); return;
     }
     if (e.target.id === 'ckOn') { ckEnabled = e.target.checked; updateRR(); return; }

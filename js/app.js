@@ -1707,7 +1707,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.47</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.48</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -3307,8 +3307,7 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
       planRes = res ? { v: res.v, s: res.s, at: Date.now(), rid: rep.id } : null; planSide = p.side;
       planPick = res ? res.s : [];
       planCk = res && ckItems.length ? { pass: res.pass, fail: res.fail, texts: ckItems.map(i => i.t) } : null;
-      const cur = new Set($$('#setupChips .chip.on', f).map(b => b.dataset.v));
-      const need = planPick.filter(x => !cur.has(x) && $$('#setupChips .chip', f).some(b => b.dataset.v === x));
+      const need = planSetupTargets(f).map(b => b.dataset.v);
       const ckN = planCkTargets().length;
       const what = [need.length ? `Setup: ${need.join(', ')}` : '', ckN ? `Checklist ${ckN} ข้อ` : ''].filter(Boolean).join(' · ');
       $('#planOut').innerHTML = (res ? `<div class="plan-verdict ${res.v}">${AIP[res.v]}${res.s.length ? ` · <b>${esc(res.s.join(', '))}</b>` : ''}</div>` : '')
@@ -3340,11 +3339,8 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
   }
   function planApply() {
     const f = $('#tradeForm'); if (!f) return;
-    let ns = 0;
-    for (const v of planPick) {
-      const b = $$('#setupChips .chip', f).find(x => x.dataset.v === v);
-      if (b && !b.classList.contains('on')) { b.click(); ns++; }
-    }
+    const sb = planSetupTargets(f), ns = sb.length;
+    sb.forEach(b => b.click());
     const tg = planCkTargets();
     if (tg.length) {
       ckEnabled = true;
@@ -3357,7 +3353,23 @@ ${stats || 'ยังไม่มีข้อมูล'}`;
     }
     const btn = $('[data-act="plan-apply"]', f); if (btn) btn.remove();
     const pass = tg.filter(x => x.ok).length;
+    if (!ns && !tg.length) return toast('ไม่มีอะไรต้องเปลี่ยน — Setup/Checklist ตรงกับผล AI หรือคุณแก้เองไปแล้ว');
     toast([ns ? `เลือก Setup ${ns} อัน` : '', tg.length ? `Checklist ติ๊ก ${pass} · ไม่ผ่าน ${tg.length - pass}` : ''].filter(Boolean).join(' · ') + ' — ตรวจอีกครั้งก่อนบันทึก', 4000);
+  }
+  // ปุ่ม Setup ที่จะกดเลือกตามผล AI (ยังไม่ได้เลือก) — กลุ่ม "เลือก 1" ที่มีของเลือกไว้แล้ว ไม่เปลี่ยนให้ (ผู้ใช้เลือกเอง)
+  function planSetupTargets(f) {
+    const out = [], usedSingle = new Set();
+    for (const v of planPick) {
+      const b = $$('#setupChips .chip', f).find(x => x.dataset.v === v);
+      if (!b || b.classList.contains('on')) continue;
+      const g = b.dataset.g;
+      if (g && sgSingle(g)) {
+        if (usedSingle.has(g) || $$('#setupChips .chip.on', f).some(x => x.dataset.g === g)) continue;
+        usedSingle.add(g);
+      }
+      out.push(b);
+    }
+    return out;
   }
 
   function aiDay(d) {

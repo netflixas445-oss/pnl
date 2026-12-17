@@ -1717,7 +1717,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.49</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.50</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -4219,7 +4219,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
       let txt = '';
       if (caOn && a.tfs.length) {
         const m = a.tfs.reduce((best, x) => (nextClose(x, now) < nextClose(best, now) ? x : best), a.tfs[0]);
-        txt = caQuiet(nextClose(m, now) - 1) ? 'ปิด' : fmtLeft(nextClose(m, now) - now).replace(' นาที', '');
+        const sec = Math.max(0, Math.round((nextClose(m, now) - now) / 1000)), h = Math.floor(sec / 3600), mm = Math.floor((sec % 3600) / 60), ss = String(sec % 60).padStart(2, '0');
+        txt = caQuiet(nextClose(m, now) - 1) ? 'ปิด' : h ? `${h}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
       }
       if (top.textContent !== txt) top.textContent = txt;
     }

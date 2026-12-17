@@ -590,9 +590,10 @@ html.chart-on, html.chart-on body { overscroll-behavior: none; } /* ปิด pu
 #sdText{width:100%;box-sizing:border-box}
 
 /* v2.49: ⏰ เตือนก่อนปิดแท่งเทียน */
-.ca-btn { font-size: 16px; flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: .55; }
-.ca-btn.on { opacity: 1; color: #facc15; }
-.ca-btn small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.ca-btn { font-size: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; opacity: .55; width: auto; min-width: 38px; padding: 0 8px; white-space: nowrap; }
+.ca-btn.on { opacity: 1; border-color: #facc15; background: rgba(250,204,21,.12); }
+.ca-btn small { font-size: 15px; font-weight: 700; color: #fde047; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
+.ca-btn small:empty { display: none; }
 .cv-ca { flex: none; opacity: .6; }
 .cv-ca.on { opacity: 1; background: rgba(250,204,21,.18); border-color: #facc15; }
 .cv-cd { color: var(--text); font-variant-numeric: tabular-nums; }

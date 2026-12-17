@@ -1717,7 +1717,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.50</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.51</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -4103,7 +4103,12 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     naWait = on;
     if (on) {
       naAudioUnlock();
-      try { if (navigator.wakeLock && (!naWake || naWake.released)) naWake = await navigator.wakeLock.request('screen'); }
+      try {
+        if (navigator.wakeLock && (!naWake || naWake.released)) {
+          const wl = await navigator.wakeLock.request('screen');
+          if (naWait) naWake = wl; else wl.release().catch(() => {});
+        }
+      }
       catch { toast('เครื่องนี้กันจอดับไม่ได้ — ตั้งเวลาปิดหน้าจอของมือถือให้นานขึ้นแทน', 4000); }
       toast('🔔 เปิดโหมดรอข่าว: จอจะไม่ดับขณะเปิดแอปนี้');
     } else {
@@ -4156,10 +4161,16 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
   let caOn = false, caTimer = null, caWake = null;
   const caFired = new Set();
   const nextClose = (m, now) => { const ms = m * 60000; return Math.floor(now / ms) * ms + ms; };
-  // ตลาดทองปิด (เวลาไทยโดยประมาณ): เสาร์ 04:00 – จันทร์ 06:00 และพักรายวัน 04:00–06:00 → ไม่เตือน
+  // ตลาดทองปิด/พักรายวัน (เวลาไทยโดยประมาณ) ขยับตามเวลาออมแสงของสหรัฐ:
+  //   ช่วง DST (มี.ค.–พ.ย.) พัก 04:00–05:00 · ช่วงปกติ 05:00–06:00 · ปิดตั้งแต่เสาร์ช่วงเดียวกันถึงจันทร์ช่วงเดียวกัน
+  function usDst(ts) {
+    const y = new Date(ts).getUTCFullYear();
+    const nthSun = (m, n) => { const d = new Date(Date.UTC(y, m, 1)); return Date.UTC(y, m, 1 + ((7 - d.getUTCDay()) % 7) + (n - 1) * 7, 7); }; // ~02:00 เวลาตะวันออกสหรัฐ
+    return ts >= nthSun(2, 2) && ts < nthSun(10, 1);
+  }
   function caQuiet(ts) {
-    const d = new Date(ts + 7 * 3600000), wd = d.getUTCDay(), h = d.getUTCHours();
-    return (h >= 4 && h < 6) || (wd === 6 && h >= 4) || wd === 0 || (wd === 1 && h < 6);
+    const d = new Date(ts + 7 * 3600000), wd = d.getUTCDay(), h = d.getUTCHours(), b = usDst(ts) ? 4 : 5;
+    return h === b || (wd === 6 && h >= b) || wd === 0 || (wd === 1 && h <= b);
   }
   function caEnsure() {
     const need = caOn || chartOpen();
@@ -4239,8 +4250,12 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     if (on) {
       naAudioUnlock();
       // ข้ามรอบที่เลยจุดเตือนไปแล้วเกิน 5 วินาที (เปิดกลางรอบ → เตือนทันทีถ้ายังอยู่ในช่วงเตือน)
-      try { if (navigator.wakeLock && (!caWake || caWake.released)) caWake = await navigator.wakeLock.request('screen'); }
-      catch { toast('เครื่องนี้กันจอดับไม่ได้ — ตั้งเวลาปิดหน้าจอของมือถือให้นานขึ้นแทน', 4000); }
+      try {
+        if (navigator.wakeLock && (!caWake || caWake.released)) {
+          const wl = await navigator.wakeLock.request('screen');
+          if (caOn) caWake = wl; else wl.release().catch(() => {}); // ถูกปิดระหว่างรอ
+        }
+      } catch { toast('เครื่องนี้กันจอดับไม่ได้ — ตั้งเวลาปิดหน้าจอของมือถือให้นานขึ้นแทน', 4000); }
       toast(`⏰ เปิดเตือนแท่งเทียน: ${a.tfs.map(caLabel).join(', ')} · ก่อน ${a.leads.join(', ')} นาที · จอจะไม่ดับ`, 4000);
     } else {
       if (caWake) { caWake.release().catch(() => {}); caWake = null; }
@@ -4254,7 +4269,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     return `<section class="card" id="caSettings">
       <h3>⏰ เตือนก่อนปิดแท่งเทียน <small>(เฉพาะเครื่องนี้)</small></h3>
       <p class="muted small">ทำงานเมื่อ<b>เปิดแอปอยู่บนหน้าจอ</b> — กด ⏰ ที่แถบบนหรือหัวกราฟเพื่อเปิด (เปิดแล้วจอไม่ดับ · รีโหลดแอปแล้วต้องกดเปิดใหม่)
-        · เวลาปิดแท่งตามเซิร์ฟเวอร์ Exness: H4 ปิด 03:00 07:00 11:00 15:00 19:00 23:00 น. · ไม่เตือนช่วงตลาดปิด (เสาร์เช้า–จันทร์เช้า และพักรายวันราว 04:00–06:00 น.)</p>
+        · เวลาปิดแท่งตามเซิร์ฟเวอร์ Exness: H4 ปิด 03:00 07:00 11:00 15:00 19:00 23:00 น. · ไม่เตือนช่วงตลาดปิด (เสาร์เช้า–จันทร์เช้า และพักรายวัน ${usDst(Date.now()) ? '04:00–05:00' : '05:00–06:00'} น. โดยประมาณ)</p>
       <label class="lbl">TF ที่เตือน</label>
       <div class="chips select">${CA_TF.map(([m, l]) => `<button type="button" class="chip ${a.tfs.includes(m) ? 'on' : ''}" data-act="ca-tf" data-m="${m}">${l}</button>`).join('')}</div>
       <label class="lbl">เตือนก่อนปิดแท่ง</label>
@@ -5015,8 +5030,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     if (document.hidden) { hiddenAt = Date.now(); return; }
     if ($('#app').classList.contains('hidden')) return;
     // กลับเข้าแอป: ขอกันจอดับใหม่ (ระบบปล่อยเองเมื่อออกจากแอป) + โหลดเวลาข่าวล่าสุด
-    if (naWait && (!naWake || naWake.released) && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => (naWake = w), () => {});
-    if (caOn && (!caWake || caWake.released) && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => (caWake = w), () => {});
+    if (naWait && (!naWake || naWake.released) && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (naWait) naWake = w; else w.release().catch(() => {}); }, () => {});
+    if (caOn && (!caWake || caWake.released) && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (caOn) caWake = w; else w.release().catch(() => {}); }, () => {});
     caCheck();
     naLoad();
     const cfg = pinCfg();

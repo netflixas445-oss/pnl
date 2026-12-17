@@ -588,3 +588,11 @@ html.chart-on, html.chart-on body { overscroll-behavior: none; } /* ปิด pu
 .ai-badge{font-size:.78em;padding:1px 6px;border-radius:999px;white-space:nowrap;background:rgba(255,255,255,.06)}
 .ai-badge.match{color:#4ade80}.ai-badge.partial{color:#facc15}.ai-badge.no{color:#f87171}
 #sdText{width:100%;box-sizing:border-box}
+
+/* v2.49: ⏰ เตือนก่อนปิดแท่งเทียน */
+.ca-btn { font-size: 16px; flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: .55; }
+.ca-btn.on { opacity: 1; color: #facc15; }
+.ca-btn small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.cv-ca { flex: none; opacity: .6; }
+.cv-ca.on { opacity: 1; background: rgba(250,204,21,.18); border-color: #facc15; }
+.cv-cd { color: var(--text); font-variant-numeric: tabular-nums; }

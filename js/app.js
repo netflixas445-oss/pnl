@@ -192,7 +192,8 @@
   const PREF_KEY = 'ma3-prefs';
   const hadPrefs = (() => { try { return !!localStorage.getItem(PREF_KEY); } catch { return false; } })();
   const P = { cur: 'THB', account: 'all', lastCur: 'USD', lastCashCur: 'THB', lastTradeCur: 'USD', riskVal: 1, riskMode: 'pct', tradeKind: 'all', aiTest: false,
-    nAlert: { on: true, leads: [5], all: false, sound: true, notif: false } }; // nAlert = แจ้งเตือนก่อนข่าว
+    nAlert: { on: true, leads: [5], all: false, sound: true, notif: false }, // nAlert = แจ้งเตือนก่อนข่าว
+    cAlert: { tfs: [15, 60], leads: [1], sound: true, vib: true, notif: false } }; // v2.49: ⏰ เตือนก่อนปิดแท่งเทียน
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY)) || {};
     for (const k of ['cur', 'lastCur', 'lastCashCur', 'lastTradeCur']) if (p[k] === 'USD' || p[k] === 'THB') P[k] = p[k];
@@ -205,6 +206,11 @@
       const n = p.nAlert;
       const leads = (Array.isArray(n.leads) ? n.leads : []).map(Number).filter(x => Number.isInteger(x) && x >= 1 && x <= 180).slice(0, 4);
       P.nAlert = { on: n.on !== false, leads: Array.isArray(n.leads) ? leads : [5], all: n.all === true, sound: n.sound !== false, notif: n.notif === true };
+    }
+    if (p.cAlert && typeof p.cAlert === 'object') {
+      const c = p.cAlert, nums = (a, ok) => [...new Set((Array.isArray(a) ? a : []).map(Number).filter(ok))].sort((x, y) => x - y);
+      P.cAlert = { tfs: nums(c.tfs, x => [5, 15, 30, 60, 240].includes(x)), leads: nums(c.leads, x => [1, 2, 3, 5].includes(x)),
+        sound: c.sound !== false, vib: c.vib !== false, notif: c.notif === true };
     }
   } catch { /* ignore */ }
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(P)); } catch { /* ignore */ } };
@@ -541,15 +547,17 @@
     v.innerHTML = `<div class="cv-top">
         <b class="cv-title">📈<span> XAUUSD</span></b>
         <div class="cv-tf">${CHART_TF.map(([k, l]) => `<button type="button" class="chip" data-act="chart-tf" data-tf="${k}">${l}</button>`).join('')}</div>
+        <button type="button" class="chip cv-ca" data-act="ca-toggle" title="เตือนก่อนปิดแท่งเทียน">⏰</button>
         <a class="btn small cv-tv" href="https://www.tradingview.com/chart/?symbol=${encodeURIComponent(CHART_SYM)}" target="_blank" rel="noopener noreferrer" title="เปิดใน TradingView (ล็อกอินแล้วอินดิเคเตอร์ของคุณมาครบ)">TV ↗</a>
         <button type="button" class="rv-x" data-act="chart-close" aria-label="ปิดกราฟ">✕</button>
       </div>
       <div class="cv-body" id="cvBody"></div>
-      <div class="cv-note muted small">ราคาจาก StoneX (อาจต่างจาก Exness เล็กน้อย) · อินดิเคเตอร์ส่วนตัว กด "TV ↗"</div>`;
+      <div class="cv-note muted small"><b id="cvCd" class="cv-cd"></b> · ราคาจาก StoneX (อาจต่างจาก Exness เล็กน้อย) · อินดิเคเตอร์ส่วนตัว กด "TV ↗"</div>`;
     v.classList.remove('hidden');
     document.documentElement.classList.add('chart-on'); // กันดึงจอลงแล้วรีโหลดแอป (ฟอร์มที่กรอกค้างจะหาย)
     history.pushState({ modal: 1, chart: 1 }, '');
     mountChart();
+    caEnsure();
   }
   function mountChart() {
     const b = $('#cvBody'); if (!b) return;
@@ -1640,6 +1648,8 @@
 
       ${naSettingsHtml()}
 
+      ${caSettingsHtml()}
+
       <section class="card">
         <h3>📥 นำเข้าจาก MT5</h3>
         <p class="muted small">MT5 บนคอม → หน้าต่าง Toolbox แท็บ <b>History</b> → คลิกขวา → <b>Report</b> → <b>HTML</b> แล้วเลือกไฟล์ที่ได้<br>
@@ -1707,7 +1717,7 @@
           <input type="file" id="importFile" accept=".json,application/json" hidden>
         </div>
       </section>
-      <p class="center muted small">Ma3 P/L Journal v2.48</p>`;
+      <p class="center muted small">Ma3 P/L Journal v2.49</p>`;
     foldSettings();
   }
   // v2.34: หน้าตั้งค่าแบบย่อ — โชว์แค่หัวข้อ แตะเพื่อขยาย (ยกเว้น "บัญชีผู้ใช้") · จำว่าเปิดหัวข้อไหนไว้ในเครื่องนี้
@@ -3957,7 +3967,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
   //  ใช้เวลาข่าวจาก AI สรุปของสัปดาห์นี้ · ตั้งค่าแยกแต่ละเครื่อง (P.nAlert)
   // =====================================================================
   const NA_FIRED = 'ma3-news-fired';
-  let naEvents = [], naTimer = null, naTick = null, naWake = null, naWait = false, naAudio = null, naCur = null;
+  let naEvents = [], naTimer = null, naTick = null, naWake = null, naWait = false, naAudio = null, naCur = null, naLastFire = 0;
   const naDismissed = new Set();
   const evTs = e => (e.time ? Date.parse(`${e.date}T${e.time}:00+07:00`) : NaN); // เวลาข่าวเป็นเวลาไทยเสมอ
   const evKey = e => `${e.date} ${e.time}`; // ข่าวที่ออกเวลาเดียวกันเตือนรวมครั้งเดียว และไม่เตือนซ้ำแม้ AI เปลี่ยนชื่อข่าว
@@ -4055,6 +4065,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
   // เตือน: เสียง + สั่น + ป๊อปอัปแจ้งเตือน
   function naFire(g) {
     const mins = Math.max(1, Math.round((g.ts - Date.now()) / 60000)), e0 = g.evs[0];
+    naLastFire = Date.now();
     if (P.nAlert.sound) naBeep();
     try { if (navigator.vibrate) navigator.vibrate([500, 200, 500, 200, 500]); } catch { /* ignore */ }
     if (P.nAlert.notif && 'Notification' in window && Notification.permission === 'granted') {
@@ -4134,6 +4145,127 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     </section>`;
   }
   function naSave() { savePrefs(); naCheck(); }
+
+  // =====================================================================
+  //  v2.49: ⏰ เตือนก่อนปิดแท่งเทียน (เสียง/สั่น/ป๊อปอัป) — ทำงานขณะเปิดแอปบนหน้าจอ · เปิดแล้วกันจอดับ
+  //  เวลาปิดแท่งคิดจากนาฬิกา (เวลาเซิร์ฟเวอร์ Exness = GMT+0 → H4 ปิด 03/07/11/15/19/23 น. เวลาไทย)
+  // =====================================================================
+  const CA_TF = [[5, 'M5'], [15, 'M15'], [30, 'M30'], [60, 'H1'], [240, 'H4']];
+  const CA_RANK = { 5: 1, 15: 2, 30: 2, 60: 3, 240: 4 }; // จำนวนเสียง/สั่น ตาม TF
+  const caLabel = m => (CA_TF.find(x => x[0] === m) || [m, `${m}m`])[1];
+  let caOn = false, caTimer = null, caWake = null;
+  const caFired = new Set();
+  const nextClose = (m, now) => { const ms = m * 60000; return Math.floor(now / ms) * ms + ms; };
+  // ตลาดทองปิด (เวลาไทยโดยประมาณ): เสาร์ 04:00 – จันทร์ 06:00 และพักรายวัน 04:00–06:00 → ไม่เตือน
+  function caQuiet(ts) {
+    const d = new Date(ts + 7 * 3600000), wd = d.getUTCDay(), h = d.getUTCHours();
+    return (h >= 4 && h < 6) || (wd === 6 && h >= 4) || wd === 0 || (wd === 1 && h < 6);
+  }
+  function caEnsure() {
+    const need = caOn || chartOpen();
+    if (need && !caTimer) caTimer = setInterval(caCheck, 1000);
+    else if (!need && caTimer) { clearInterval(caTimer); caTimer = null; }
+    caCheck();
+  }
+  function caCheck() {
+    const now = Date.now(), a = P.cAlert;
+    caDraw(now);
+    if (!caOn) { if (!chartOpen() && caTimer) { clearInterval(caTimer); caTimer = null; } return; }
+    if (!a.tfs.length || !a.leads.length) return;
+    const groups = new Map(); // เวลาปิด → [TF] (หลาย TF ปิดพร้อมกัน = เตือนครั้งเดียว)
+    for (const m of a.tfs) { const c = nextClose(m, now); if (!groups.has(c)) groups.set(c, []); groups.get(c).push(m); }
+    for (const [close, ms] of groups) {
+      if (caQuiet(close - 1)) continue;
+      for (const L of a.leads) {
+        const key = `${close}|${L}`;
+        if (caFired.has(key) || now < close - L * 60000 || close - now < 5000) continue;
+        caFired.add(key);
+        if (now - naLastFire < 60000) continue; // เพิ่งเตือนข่าว — ไม่ดังซ้อน
+        caFire(ms, close);
+      }
+    }
+    if (caFired.size > 50) for (const k of caFired) if (+k.split('|')[0] < now) caFired.delete(k);
+  }
+  function caFire(ms, close, test = false) {
+    const top = Math.max(...ms), a = P.cAlert, left = fmtLeft(close - Date.now()), n = CA_RANK[top] || 1;
+    const title = `${test ? 'ทดสอบ · ' : ''}⏰ ${caLabel(top)} ปิดแท่งในอีก ${left}`;
+    if (a.sound) caBeep(n, top >= 60 ? 784 : 1047);
+    try { if (a.vib && navigator.vibrate) navigator.vibrate(Array.from({ length: n }, () => [300, 150]).flat()); } catch { /* ignore */ }
+    if (a.notif && 'Notification' in window && Notification.permission === 'granted') {
+      const opt = { body: ms.length > 1 ? `ปิดพร้อมกัน: ${ms.map(caLabel).join(', ')}` : 'XAUUSD', tag: 'candle', renotify: true, icon: 'icons/icon-192.png', silent: false };
+      const viaSw = navigator.serviceWorker ? navigator.serviceWorker.getRegistration().then(reg => { if (!reg) throw new Error('no sw'); return reg.showNotification(title, opt); }) : Promise.reject(new Error('no sw'));
+      viaSw.catch(() => { try { new Notification(title, opt); } catch { /* ไม่รองรับ */ } });
+    }
+    toast(title + (ms.length > 1 ? ` (${ms.map(caLabel).join(', ')})` : ''), 5000);
+  }
+  function caBeep(n, freq) {
+    try {
+      naAudioUnlock(); if (!naAudio) return;
+      const t0 = naAudio.currentTime + 0.05;
+      for (let i = 0; i < n; i++) {
+        const dt = i * 0.32, o = naAudio.createOscillator(), g = naAudio.createGain();
+        o.type = 'sine'; o.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, t0 + dt); g.gain.exponentialRampToValueAtTime(0.7, t0 + dt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 0.22);
+        o.connect(g).connect(naAudio.destination); o.start(t0 + dt); o.stop(t0 + dt + 0.26);
+      }
+    } catch { /* ignore */ }
+  }
+  // ปุ่ม ⏰ (แถบบน/หัวกราฟ) + ตัวนับถอยหลัง
+  function caDraw(now) {
+    const a = P.cAlert;
+    $$('[data-act="ca-toggle"]').forEach(b => { if (b.classList.contains('on') !== caOn) b.classList.toggle('on', caOn); });
+    const top = $('#caCd');
+    if (top) {
+      let txt = '';
+      if (caOn && a.tfs.length) {
+        const m = a.tfs.reduce((best, x) => (nextClose(x, now) < nextClose(best, now) ? x : best), a.tfs[0]);
+        txt = caQuiet(nextClose(m, now) - 1) ? 'ปิด' : fmtLeft(nextClose(m, now) - now).replace(' นาที', '');
+      }
+      if (top.textContent !== txt) top.textContent = txt;
+    }
+    const cd = $('#cvCd');
+    if (cd) {
+      const tf = chartTf(), m = tf === 'D' ? 1440 : +tf, c = nextClose(m, now);
+      const lbl = (CHART_TF.find(x => x[0] === tf) || ['', tf])[1];
+      const txt = caQuiet(c - 1) ? 'ตลาดปิด' : `${lbl} ปิดแท่งใน ${fmtLeft(c - now)}${caOn ? ' · ⏰ เปิด' : ''}`;
+      if (cd.textContent !== txt) cd.textContent = txt;
+    }
+  }
+  async function caToggle(on = !caOn) {
+    const a = P.cAlert;
+    if (on && (!a.tfs.length || !a.leads.length)) { toast('เลือก TF และเวลาเตือนก่อน', 3000); if (!chartOpen()) goSettings('caSettings'); return; }
+    caOn = on;
+    if (on) {
+      naAudioUnlock();
+      // ข้ามรอบที่เลยจุดเตือนไปแล้วเกิน 5 วินาที (เปิดกลางรอบ → เตือนทันทีถ้ายังอยู่ในช่วงเตือน)
+      try { if (navigator.wakeLock && (!caWake || caWake.released)) caWake = await navigator.wakeLock.request('screen'); }
+      catch { toast('เครื่องนี้กันจอดับไม่ได้ — ตั้งเวลาปิดหน้าจอของมือถือให้นานขึ้นแทน', 4000); }
+      toast(`⏰ เปิดเตือนแท่งเทียน: ${a.tfs.map(caLabel).join(', ')} · ก่อน ${a.leads.join(', ')} นาที · จอจะไม่ดับ`, 4000);
+    } else {
+      if (caWake) { caWake.release().catch(() => {}); caWake = null; }
+      toast('ปิดเตือนแท่งเทียนแล้ว');
+    }
+    caEnsure();
+    const b = $('#caState'); if (b) b.textContent = caOn ? '⏰ เตือนอยู่ — แตะเพื่อปิด' : '⏰ เปิดเตือนตอนนี้';
+  }
+  function caSettingsHtml() {
+    const a = P.cAlert, perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    return `<section class="card" id="caSettings">
+      <h3>⏰ เตือนก่อนปิดแท่งเทียน <small>(เฉพาะเครื่องนี้)</small></h3>
+      <p class="muted small">ทำงานเมื่อ<b>เปิดแอปอยู่บนหน้าจอ</b> — กด ⏰ ที่แถบบนหรือหัวกราฟเพื่อเปิด (เปิดแล้วจอไม่ดับ · รีโหลดแอปแล้วต้องกดเปิดใหม่)
+        · เวลาปิดแท่งตามเซิร์ฟเวอร์ Exness: H4 ปิด 03:00 07:00 11:00 15:00 19:00 23:00 น. · ไม่เตือนช่วงตลาดปิด (เสาร์เช้า–จันทร์เช้า และพักรายวันราว 04:00–06:00 น.)</p>
+      <label class="lbl">TF ที่เตือน</label>
+      <div class="chips select">${CA_TF.map(([m, l]) => `<button type="button" class="chip ${a.tfs.includes(m) ? 'on' : ''}" data-act="ca-tf" data-m="${m}">${l}</button>`).join('')}</div>
+      <label class="lbl">เตือนก่อนปิดแท่ง</label>
+      <div class="chips select">${[1, 2, 3, 5].map(m => `<button type="button" class="chip ${a.leads.includes(m) ? 'on' : ''}" data-act="ca-lead" data-m="${m}">${m} นาที</button>`).join('')}</div>
+      <p class="muted small">หลาย TF ปิดพร้อมกันเตือนครั้งเดียว (บอก TF ใหญ่สุด) · TF ใหญ่ดังและสั่นหลายครั้งกว่า (M5 1 ครั้ง … H4 4 ครั้ง) · M5 เตือนทุก 5 นาที อาจถี่</p>
+      <label class="check"><input type="checkbox" id="caSound" ${a.sound ? 'checked' : ''}> เสียง</label>
+      <label class="check"><input type="checkbox" id="caVib" ${a.vib ? 'checked' : ''}> สั่น <small class="muted">(Android)</small></label>
+      <label class="check"><input type="checkbox" id="caNotif" ${a.notif && perm === 'granted' ? 'checked' : ''} ${perm === 'unsupported' ? 'disabled' : ''}> ป๊อปอัปแจ้งเตือนของระบบ</label>
+      <div class="actions left"><button class="btn primary" data-act="ca-toggle" id="caState">${caOn ? '⏰ เตือนอยู่ — แตะเพื่อปิด' : '⏰ เปิดเตือนตอนนี้'}</button>
+        <button class="btn" data-act="ca-test">🔊 ทดสอบ</button></div>
+    </section>`;
+  }
 
   // =====================================================================
   //  backup
@@ -4550,6 +4682,15 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
         $$('[data-act="na-lead"]').forEach(b => b.classList.toggle('on', P.nAlert.leads.includes(+b.dataset.m)));
         break;
       }
+      case 'ca-toggle': caToggle(); break;
+      case 'ca-tf': case 'ca-lead': {
+        const k = t.dataset.act === 'ca-tf' ? 'tfs' : 'leads', m = +t.dataset.m, a = P.cAlert[k];
+        P.cAlert[k] = (a.includes(m) ? a.filter(x => x !== m) : [...a, m]).sort((x, y) => x - y);
+        savePrefs(); t.classList.toggle('on', P.cAlert[k].includes(m)); caCheck();
+        if (caOn && (!P.cAlert.tfs.length || !P.cAlert.leads.length)) toast('ยังไม่ได้เลือก TF หรือเวลาเตือน — จะไม่มีการเตือน', 4000);
+        break;
+      }
+      case 'ca-test': naAudioUnlock(); caFire([P.cAlert.tfs[P.cAlert.tfs.length - 1] || 15], Date.now() + 60000, true); break;
       case 'na-test': naAudioUnlock(); naFire({ k: 'test', ts: Date.now() + (P.nAlert.leads[0] || 5) * 60000, evs: [{ date: today(), time: nowTime(), title: 'ทดสอบการเตือนข่าว', forecast: '-', previous: '-' }] }); toast('🔔 ทดสอบการเตือนแล้ว (เสียง/สั่น/ป๊อปอัปตามที่ตั้งไว้)'); break;
       case 'ai-range-open': openAiRange(); break;
       case 'ai-preset': {
@@ -4810,6 +4951,16 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     else if (id === 'aiTest') { P.aiTest = e.target.checked; savePrefs(); toast(P.aiTest ? 'รวมออเดอร์ทดสอบในการวิเคราะห์ ✓' : 'วิเคราะห์เฉพาะออเดอร์จริง'); }
     else if (id === 'mt5File') { readMt5File(e.target.files[0]); e.target.value = ''; }
     else if (id === 'naOn') { P.nAlert.on = e.target.checked; naSave(); toast(P.nAlert.on ? 'เปิดการเตือนข่าว ✓' : 'ปิดการเตือนข่าวแล้ว'); }
+    else if (id === 'caSound') { P.cAlert.sound = e.target.checked; savePrefs(); if (P.cAlert.sound) naAudioUnlock(); }
+    else if (id === 'caVib') { P.cAlert.vib = e.target.checked; savePrefs(); }
+    else if (id === 'caNotif') {
+      const box = e.target;
+      if (!box.checked) { P.cAlert.notif = false; savePrefs(); }
+      else Promise.resolve(Notification.permission === 'granted' ? 'granted' : Notification.requestPermission()).then(p => {
+        P.cAlert.notif = p === 'granted'; savePrefs(); box.checked = P.cAlert.notif;
+        toast(P.cAlert.notif ? 'เปิดป๊อปอัปแจ้งเตือนแล้ว ✓' : 'ไม่ได้รับอนุญาต — เปิดสิทธิ์ Notifications ในตั้งค่าเว็บไซต์ของ Chrome', 4000);
+      }).catch(() => { box.checked = false; });
+    }
     else if (id === 'naAll') { P.nAlert.all = e.target.value === 'all'; naSave(); }
     else if (id === 'naSound') { P.nAlert.sound = e.target.checked; naSave(); if (P.nAlert.sound) naAudioUnlock(); }
     else if (id === 'naLeads') {
@@ -4864,6 +5015,8 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
     if ($('#app').classList.contains('hidden')) return;
     // กลับเข้าแอป: ขอกันจอดับใหม่ (ระบบปล่อยเองเมื่อออกจากแอป) + โหลดเวลาข่าวล่าสุด
     if (naWait && (!naWake || naWake.released) && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => (naWake = w), () => {});
+    if (caOn && (!caWake || caWake.released) && navigator.wakeLock) navigator.wakeLock.request('screen').then(w => (caWake = w), () => {});
+    caCheck();
     naLoad();
     const cfg = pinCfg();
     if (cfg && !locked && hiddenAt && Date.now() - hiddenAt >= (cfg.after || 0) * 60000) lockApp();
@@ -4871,7 +5024,7 @@ ${newsPast(old.filter(hasNumber)).map(e => `- ${e.time} ${e.titleEn || e.title}`
   });
 
   // เบราว์เซอร์ให้เล่นเสียงได้หลังผู้ใช้แตะหน้าจอ: ปลดล็อกเสียงตั้งแต่แตะครั้งแรก
-  document.addEventListener('pointerdown', () => { if (P.nAlert.on && P.nAlert.sound) naAudioUnlock(); }, { passive: true });
+  document.addEventListener('pointerdown', () => { if ((P.nAlert.on && P.nAlert.sound) || (caOn && P.cAlert.sound)) naAudioUnlock(); }, { passive: true });
 
   window.addEventListener('unhandledrejection', e => { console.error(e.reason); toast('เกิดข้อผิดพลาด: ' + errMsg(e.reason), 4000); });
 

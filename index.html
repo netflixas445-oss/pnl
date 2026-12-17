@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=2.48">
+  <link rel="stylesheet" href="css/style.css?v=2.49">
 </head>
 <body>
 
@@ -33,6 +33,7 @@
   <div id="app" class="hidden">
     <header class="topbar">
       <div class="brand">📊 <span>P/L Journal</span></div>
+      <button class="icon-btn ca-btn" data-act="ca-toggle" aria-label="เตือนปิดแท่งเทียน" title="เตือนก่อนปิดแท่งเทียน">⏰<small id="caCd"></small></button>
       <button class="icon-btn chart-btn" data-act="chart-open" aria-label="ดูกราฟ" title="ดูกราฟ XAUUSD">📈</button>
       <select id="accountSel" class="acc-sel hidden"></select>
     </header>
@@ -77,7 +78,7 @@
   <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore-compat.js"></script>
   <script src="js/config.js"></script>
   <!-- ?v= ต้องเปลี่ยนทุกครั้งที่อัปเดต เพื่อให้เบราว์เซอร์โหลดไฟล์ใหม่พร้อมกันทั้งชุด -->
-  <script src="js/store.js?v=2.48"></script>
-  <script src="js/app.js?v=2.48"></script>
+  <script src="js/store.js?v=2.49"></script>
+  <script src="js/app.js?v=2.49"></script>
 </body>
 </html>
